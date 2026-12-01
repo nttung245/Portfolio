@@ -186,7 +186,7 @@ export function startGalaxy(): () => void {
   gl.useProgram(P.scene.p); gl.uniform1i(P.scene.u("uDiskTex"), 3); gl.uniform1i(P.scene.u("uSkyTex"), 4);
 
   // GPU timing (where the browser allows it) drives the resolution governor
-  const tq = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+  const tq = /[?&]notimer\b/.test(location.search) ? null : gl.getExtension("EXT_disjoint_timer_query_webgl2");   // ?notimer tests the fallback
   const queries = [];
   let gpuMs = 0;
   const gpuLog = [];
@@ -204,19 +204,28 @@ export function startGalaxy(): () => void {
   /* =================== sizing =================== */
   const ov = $("#ov"), ctx = ov.getContext("2d");
   let W = innerWidth, H = innerHeight, DPR = 1;
-  const SCALE_MAX = clamp(Math.sqrt(2.6e6 / (innerWidth * innerHeight)), 0.5, 1);
+  // Output is drawn at device pixels (up to 2x, within ~6 MP); the scene may render up to that too
+  // (within ~4.2 MP) when the GPU has room, so a retina screen is not stuck at half resolution.
+  const outPin = parseFloat(new URLSearchParams(location.search).get("out"));   // ?out=1.5 pins it (testing)
+  let outCap = 2;   // lowered a notch when the compositor, not the GPU, is what misses frames
+  const outScale = () => outPin > 0 ? outPin : Math.min(devicePixelRatio || 1, outCap, Math.sqrt(6e6 / (innerWidth * innerHeight)));
+  const SCALE_MAX = clamp(Math.min(outScale(), Math.sqrt(4.2e6 / (innerWidth * innerHeight))), 0.5, 2);
   const fixedScale = parseFloat(new URLSearchParams(location.search).get("scale"));   // ?scale=0.6 pins it (testing)
   let scale = fixedScale > 0 ? Math.min(fixedScale, SCALE_MAX) : clamp(Math.sqrt(0.8e6 / (innerWidth * innerHeight)), 0.4, SCALE_MAX);
   let RW = 1, RH = 1;
   let heroBox = null;
   const measureHero = () => { heroBox = $("#hero").getBoundingClientRect(); };
+  // the two canvases follow the output scale; the overlay never draws finer than the scene shows
+  function setOutput() {
+    const cd = outScale(), od = Math.min(DPR, Math.max(cd, 1));
+    glc.width = Math.round(W * cd); glc.height = Math.round(H * cd);
+    ov.width = Math.round(W * od); ov.height = Math.round(H * od);
+    ctx.setTransform(od, 0, 0, od, 0, 0);
+  }
   function resize() {
     W = innerWidth; H = innerHeight; DPR = Math.min(devicePixelRatio || 1, 2);
     scale = Math.min(scale, SCALE_MAX);
-    const cd = Math.min(DPR, 1.5);
-    glc.width = Math.round(W * cd); glc.height = Math.round(H * cd);
-    ov.width = Math.round(W * DPR); ov.height = Math.round(H * DPR);
-    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    setOutput();
     allocTargets();
     applyBars();
     measureHero();
@@ -712,13 +721,13 @@ export function startGalaxy(): () => void {
   }
 
   /* =================== render =================== */
-  let frameNo = 0;
+  let frameNo = 0, prevB = null;
   function render(B, hist, clampK, bloomK, now) {
     frameNo++;
     gpuPoll();
     let q = null;
     if (tq && queries.length < 6) { q = gl.createQuery(); gl.beginQuery(tq.TIME_ELAPSED_EXT, q); }
-    const jit = [halton((frameNo % 8) + 1, 2) - 0.5, halton((frameNo % 8) + 1, 3) - 0.5];
+    const jit = [halton((frameNo % 16) + 1, 2) - 0.5, halton((frameNo % 16) + 1, 3) - 0.5];
     CH.forEach((c, i) => { plBuf.set([...planetPos[i], c.R], i * 4); piBuf.set([c.type, c.phase * 3.1, i === hover ? 1 : 0, 0], i * 4); });
     RW = Math.max(16, Math.min(T.scene.w, Math.round(W * scale)));
     RH = Math.max(16, Math.min(T.scene.h, Math.round(H * scale)));
@@ -747,6 +756,11 @@ export function startGalaxy(): () => void {
     gl.uniform4fv(p.u("uP"), region(prev, pu[0], pu[1]));
     gl.uniform1f(p.u("uHist"), histValid ? hist : 0);
     gl.uniform1f(p.u("uClamp"), clampK);
+    const B1 = prevB || B;
+    gl.uniform1f(p.u("uAspect"), RW / RH);
+    gl.uniform3fv(p.u("uR0"), B.right); gl.uniform3fv(p.u("uU0"), B.up); gl.uniform3fv(p.u("uF0"), B.fwd); gl.uniform3f(p.u("uS0"), B.shift[0], B.shift[1], B.tan);
+    gl.uniform3fv(p.u("uR1"), B1.right); gl.uniform3fv(p.u("uU1"), B1.up); gl.uniform3fv(p.u("uF1"), B1.fwd); gl.uniform3f(p.u("uS1"), B1.shift[0], B1.shift[1], B1.tan);
+    prevB = B;
     draw();
     histUsed[hi] = [RW, RH];
 
@@ -781,14 +795,16 @@ export function startGalaxy(): () => void {
     p = P.final; gl.useProgram(p.p); into(null);
     bind(0, cur); bind(1, T.bloom[0]); bind(2, T.sB);
     gl.uniform1i(p.u("uScene"), 0); gl.uniform1i(p.u("uBloom"), 1); gl.uniform1i(p.u("uStreak"), 2);
-    gl.uniform4fv(p.u("uSF"), region(cur, RW, RH)); gl.uniform4fv(p.u("uBF"), region(T.bloom[0], lv[0][0], lv[0][1])); gl.uniform4fv(p.u("uKF"), region(T.sB, kw, kh));
+    gl.uniform4fv(p.u("uSF"), region(cur, RW, RH));
+    gl.uniform2f(p.u("uSize"), cur.w, cur.h);
+    gl.uniform1f(p.u("uUp"), glc.width / RW > 1.15 ? 1 : 0); gl.uniform4fv(p.u("uBF"), region(T.bloom[0], lv[0][0], lv[0][1])); gl.uniform4fv(p.u("uKF"), region(T.sB, kw, kh));
     gl.uniform2f(p.u("uRes"), glc.width, glc.height);
     gl.uniform1f(p.u("uExposure"), exposure);
     gl.uniform1f(p.u("uBloomK"), bloomK);
     gl.uniform1f(p.u("uStreakK"), 0.06);
     gl.uniform1f(p.u("uTime"), reduce ? 0 : now / 1000);
     gl.uniform1f(p.u("uFade"), fade);
-    gl.uniform1f(p.u("uGrain"), 0.05);
+    gl.uniform1f(p.u("uGrain"), 0.035);
     gl.uniform1f(p.u("uEnc"), ENC);
     draw();
     if (q) { gl.endQuery(tq.TIME_ELAPSED_EXT); queries.push(q); }
@@ -806,15 +822,45 @@ export function startGalaxy(): () => void {
   // Band, not a point: step down above 12 ms, step up below 8 ms. A band also keeps a laptop GPU
   // that clocks down under light load from talking the governor into ever lower resolutions.
   const GPU_HIGH = 12, GPU_LOW = 8;
-  let govT = last, govUp = last, govFrames = 0, govSlow = 0;
+  let govT = last, govUp = last, govFrames = 0, govSlow = 0, govCeil = SCALE_MAX, govCeilT = 0;
+  let outT = last, outFrames = 0, outSlow = 0, outBad = 0, outClean = 0, outUpT = 0, outHoldT = 0;
   function govern(now, dt) {
-    govFrames++; if (dt > 0.024) govSlow++;        // a frame that really missed a 60 Hz deadline
-    if (now - govT < 200 || fixedScale > 0) return;
+    govFrames++; if (dt > 0.0205) govSlow++;       // a frame that missed a 60 Hz deadline
+    // Frames that keep missing while the GPU has room (or the scene is already small) mean the
+    // compositor is the bottleneck: drop the output resolution a notch. A stray hitch must not
+    // blur the page for good, so it takes two bad windows in a row, and after 20 s of clean frames
+    // it tries the sharper output again (held off for a minute if that try failed).
+    outFrames++; if (dt > 0.0205) outSlow++;
+    if (now - outT > 2500) {
+      const rate = outSlow / Math.max(outFrames, 1);
+      const gpuFine = tq ? gpuMs > 0 && gpuMs < GPU_HIGH : scale <= 0.5;
+      outBad = rate > 0.15 && gpuFine ? outBad + 1 : 0;
+      outClean = rate < 0.02 ? outClean + 1 : 0;
+      const full = Math.min(devicePixelRatio || 1, 2, Math.sqrt(6e6 / (innerWidth * innerHeight)));
+      if (now - t0 > 4000 && !(outPin > 0)) {
+        if (outBad >= 2 && outScale() > 1) {
+          if (now - outUpT < 8000) outHoldT = now;          // the last step up did not hold
+          outCap = Math.max(1, outScale() - 0.5); outBad = 0; setOutput();
+        } else if (outClean >= 8 && outScale() < full && now - outHoldT > 60000) {
+          outCap = Math.min(2, outScale() + 0.5); outClean = 0; outUpT = now; setOutput();
+        }
+      }
+      outT = now; outFrames = 0; outSlow = 0;
+    }
+    if (fixedScale > 0) return;
     if (tq && gpuMs > 0) {
+      if (now - govT < 200) return;
       if (gpuMs > GPU_HIGH) scale *= Math.max(0.9, Math.sqrt(11 / gpuMs));
-      else if (gpuMs < GPU_LOW && now - govUp > 600) { scale *= 1.03; govUp = now; }
-    } else if (govFrames >= 10 && govSlow / govFrames > 0.1) scale *= 0.92;
-    scale = clamp(scale, 0.4, SCALE_MAX);
+      else if (gpuMs < GPU_LOW && now - govUp > 400) { scale *= Math.min(1.12, Math.sqrt(10 / gpuMs)); govUp = now; }
+    } else {
+      // No GPU timer (Safari, some Macs): watch missed frames over a second. Back off when they
+      // appear and remember that size as a ceiling for a while; otherwise creep up toward full size.
+      if (now - govT < 1000) return;
+      if (govFrames >= 20 && govSlow / govFrames > 0.08) { scale *= 0.88; govCeil = scale; govCeilT = now; }
+      else if (govSlow === 0 && now - govUp > 2000 && scale < govCeil * 0.995) { scale = Math.min(govCeil, scale * 1.05); govUp = now; }
+      if (now - govCeilT > 20000) govCeil = SCALE_MAX;
+    }
+    scale = clamp(scale, 0.4, Math.min(SCALE_MAX, outScale()));
     govT = now; govFrames = 0; govSlow = 0;
   }
 
@@ -861,13 +907,13 @@ export function startGalaxy(): () => void {
     if (mode === "orbit" && !down && !reduce) orbitT.yaw += dt * 0.011;
     spring(orb.yaw, orbitT.yaw, 0.55, dt); spring(orb.pitch, orbitT.pitch, 0.55, dt); spring(orb.dist, orbitT.dist, 0.8, dt);
 
-    let hist = 0.82, clampK = 1, bloomK = 0.2, expT = 1;
+    let hist = 0.9, clampK = 1, bloomK = 0.2, expT = 1;
     if (mode === "intro") {
       const e = easeFlight(clamp((now - introStart) / INTRO));
       cam = orbitCam(lerp(introFrom.yaw, orb.yaw.x, e), lerp(introFrom.pitch, orb.pitch.x, e), lerp(introFrom.dist, orb.dist.x, e));
       cam.shift = [cam.shift[0] * smoother(e), cam.shift[1] * smoother(e)];
       fade = clamp((now - introStart) / 3200);
-      hist = 0.7;
+      hist = 0.8;
       if (now - introStart > INTRO) endIntro(false);
     } else {
       fade = Math.min(1, fade + dt * 0.7);
@@ -885,11 +931,11 @@ export function startGalaxy(): () => void {
           const sh = Math.sin(Math.PI * raw) * 0.0022;
           cam.look = add(cam.look, [Math.sin(tSec * 13.1) * sh, Math.sin(tSec * 10.7 + 1) * sh, Math.sin(tSec * 8.3 + 2) * sh]);
         }
-        hist = 0.6; clampK = 0.5; expT = 0.95;
+        hist = 0.78; clampK = 0.85; expT = 0.95;
         if (raw >= 1) { const f = flight; flight = null; cam = f.to(); f.onEnd && f.onEnd(); }
       } else if (mode === "landed") {
         cam = landingCam(current);
-        hist = 0.85; expT = 0.92;
+        hist = 0.9; expT = 0.92;
       } else {
         cam = orbitCam();
       }
