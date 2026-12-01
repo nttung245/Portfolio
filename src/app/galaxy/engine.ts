@@ -739,6 +739,7 @@ export function startGalaxy(): () => void {
     gl.uniform1f(p.u("uPx"), RW / W);
     gl.uniform2f(p.u("uJit"), jit[0], jit[1]);
     gl.uniform1f(p.u("uTime"), diskT);
+    gl.uniform1f(p.u("uInfallTime"), reduce ? 0 : diskT);
     gl.uniform3fv(p.u("uCam"), B.pos); gl.uniform3fv(p.u("uRight"), B.right); gl.uniform3fv(p.u("uUp"), B.up); gl.uniform3fv(p.u("uFwd"), B.fwd);
     gl.uniform1f(p.u("uTan"), B.tan);
     gl.uniform2fv(p.u("uShift"), B.shift);

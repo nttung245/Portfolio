@@ -57,6 +57,7 @@ out vec4 o;
 uniform vec2 uRes;
 uniform vec2 uJit;
 uniform float uTime;
+uniform float uInfallTime;
 uniform vec3 uCam;
 uniform vec3 uRight;
 uniform vec3 uUp;
@@ -72,9 +73,34 @@ uniform float uPx;     // render pixels per screen (CSS) pixel
 
 const float DIN = 2.6;    // disk inner edge (Schwarzschild radii)
 const float DOUT = 9.5;   // disk outer edge
+const float DUST_IN = 1.05;  // just above the event horizon
+const float DUST_OUT = 12.0; // inside the strong-field ray march
+const float TAU = 6.2831853;
 
 //#include noise
 vec3 lin(vec3 c) { return pow(c, vec3(2.2)); }
+
+// Trace the gas back to where it entered the flow. Both speeds rise toward the hole:
+// the inward speed is proportional to 1/r and the angular speed to 1/r^1.5.
+vec3 infallingDust(float r, float angle) {
+  float age = (DUST_OUT * DUST_OUT - r * r) / 24.0;
+  float sourceTime = uInfallTime - age;
+  float sourceAngle = angle - 0.32 * (sqrt(DUST_OUT) - sqrt(r));
+
+  vec2 uv = vec2(sourceAngle - sourceTime * 0.13,
+                 0.5 + 0.35 * sin(TAU * sourceAngle + sourceTime * 0.41));
+  vec4 dust = textureLod(uDiskTex, uv, 0.0);
+  float phase = TAU * (5.0 * sourceAngle + 0.23 * dust.r);
+  float filament = 1.0 - smoothstep(0.04, 0.48, abs(sin(phase * 0.5)));
+  float pulse = 0.5 + 0.5 * cos(TAU * (0.86 * sourceTime + 7.0 * sourceAngle) + 5.0 * dust.b);
+  float knots = pulse * pulse * pulse * (0.45 + 0.85 * dust.g);
+
+  float edge = smoothstep(DUST_IN, 1.9, r) * (1.0 - smoothstep(DOUT, DUST_OUT, r));
+  float heat = 1.0 - smoothstep(2.3, 10.5, r);
+  float plunge = mix(0.45, 1.0, smoothstep(1.6, DIN, r));
+  vec3 ember = mix(vec3(1.0, 0.25, 0.065), vec3(1.0, 0.68, 0.37), heat);
+  return ember * (edge * plunge * filament * (0.1 + 1.5 * knots) * (0.65 + heat));
+}
 
 /* ---- accretion disk ----
    Turbulence (baked into uDiskTex: angle x radius, two independent layers) advected at Keplerian
@@ -83,14 +109,17 @@ vec3 lin(vec3 c) { return pow(c, vec3(2.2)); }
    did, plus gravitational redshift. */
 vec4 disk(vec3 p, vec3 toEye) {
   float r = length(p.xz);
+  if (r <= DUST_IN || r >= DUST_OUT) return vec4(0.0);
+  float u = atan(p.z, p.x) / TAU;
+  vec3 dust = infallingDust(r, u);
   float x = (r - DIN) / (DOUT - DIN);
-  if (x < 0.0 || x > 1.0) return vec4(0.0);
-  float w = 0.62 * pow(DIN / r, 1.5) / 6.2831853;   // turns per second
+  if (x < 0.0 || x > 1.0) return vec4(dust, 0.0);
+  float w = 0.62 * pow(DIN / r, 1.5) / TAU;   // turns per second
   const float P = 7.0;
   float ph = uTime / P;
   float t1 = fract(ph), t2 = fract(ph + 0.5);
   float wA = 1.0 - abs(2.0 * t1 - 1.0), wB = 1.0 - wA;
-  float u = atan(p.z, p.x) / 6.2831853, vv = (r - 2.3) / 7.5;
+  float vv = (r - 2.3) / 7.5;
   vec4 A = textureLod(uDiskTex, vec2(u + h13(vec3(floor(ph), 1.0, 7.0)) - w * (t1 - 0.5) * P, vv), 0.0);
   vec4 B = textureLod(uDiskTex, vec2(u + h13(vec3(floor(ph + 0.5), 3.0, 9.0)) - w * (t2 - 0.5) * P, vv), 0.0);
   float nA = A.r + (A.g - 0.5) * 0.28, nB = B.b + (B.a - 0.5) * 0.28;
@@ -110,7 +139,7 @@ vec4 disk(vec3 p, vec3 toEye) {
   c = mix(c, c * vec3(0.84, 0.93, 1.14), clamp((dop - 1.0) * 2.0, 0.0, 0.6));
   c = mix(c, c * vec3(1.1, 0.76, 0.56), clamp((1.0 - dop) * 2.2, 0.0, 0.6));
   float al = clamp(inner * outer * (0.3 + 0.7 * dens) * (0.55 + 0.6 * prof), 0.0, 0.97);
-  return vec4(c * I, al);
+  return vec4(c * I + dust, al);
 }
 
 /* ---- sky: stars on a cube map (round points at any angle) and a faint galactic band ---- */
