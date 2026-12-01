@@ -227,24 +227,31 @@ void main() {
   vec3 rd = normalize(uFwd + (suv.x * uRight + suv.y * uUp) * uTan);
   vec3 ro = uCam;
 
-  // planets: straight-ray hit (they orbit far enough out that the bend is negligible)
-  float tP = 1e9; vec4 pP = vec4(0.0); vec4 pI = vec4(0.0);
+  // planets: straight-ray hit (they orbit far enough out that the bend is negligible). Edges are
+  // anti-aliased analytically: a ray within half a pixel of a limb takes that share of the planet,
+  // and the rest of it carries on to whatever lies behind.
+  float pixA = 2.0 * uTan / uRes.y;                 // radians per render pixel
+  float tP = 1e9, cP = 0.0; vec4 pP = vec4(0.0); vec4 pI = vec4(0.0); vec3 hpP = vec3(0.0);
   float tH = 1e9; vec3 hC = vec3(0.0);
   for (int i = 0; i < 7; i++) {
     vec4 pl = uPl[i];
     vec3 oc = ro - pl.xyz;
     float b = dot(oc, rd);
-    float cc = dot(oc, oc) - pl.w * pl.w;
-    float disc = b * b - cc;
-    if (disc > 0.0) {
-      float t = -b - sqrt(disc);
-      if (t > 0.0 && t < tP) { tP = t; pP = pl; pI = uPi[i]; }
-    } else if (b < 0.0) {
-      float dd = sqrt(max(dot(oc, oc) - b * b, 0.0));
+    if (b >= 0.0) continue;                          // behind the camera
+    vec3 perp = oc - b * rd;                         // centre to the ray's closest point
+    float dd = length(perp);
+    float cov = clamp((pl.w - dd) / (-b * pixA) + 0.5, 0.0, 1.0);
+    if (cov > 0.0) {
+      float t = -b - sqrt(max(pl.w * pl.w - dd * dd, 0.0));
+      if (t > 0.0 && t < tP) {
+        tP = t; cP = cov; pP = pl; pI = uPi[i];
+        hpP = dd < pl.w ? ro + rd * t : pl.xyz + perp / max(dd, 1e-5) * pl.w;
+      }
+    }
+    if (dd > pl.w) {
       float x = (dd - pl.w) / (pl.w * 0.045);
       if (x < 7.0 && -b < tH) {
-        vec3 nh = normalize(oc - b * rd);
-        float lit = smoothstep(-0.35, 0.6, dot(nh, normalize(-pl.xyz)));
+        float lit = smoothstep(-0.35, 0.6, dot(perp / max(dd, 1e-5), normalize(-pl.xyz)));
         tH = -b; hC = lin(atmOf(uPi[i].x)) * exp(-x) * lit * 0.7;
       }
     }
@@ -255,13 +262,16 @@ void main() {
 
   // weak field: the ray never comes near the disk, so bend it analytically and skip the march
   if (bImp > 12.5) {
+    float trF = 1.0;
     if (tH < tP) col += hC;
-    if (tP < 1e8) { o = vec4((col + shadePlanet(ro + rd * tP, rd, pP, pI)) * uEnc, 1.0); return; }
-    float s0 = dot(ro, rd);
-    vec3 c0 = ro - rd * s0;
-    float al = (1.0 - s0 / sqrt(s0 * s0 + bImp * bImp)) / bImp;
-    vec3 bent = normalize(rd - normalize(c0) * al);
-    col += stars(normalize(mix(rd, bent, 0.1)));
+    if (tP < 1e8) { col += cP * shadePlanet(hpP, rd, pP, pI); trF = 1.0 - cP; }
+    if (trF > 0.001) {
+      float s0 = dot(ro, rd);
+      vec3 c0 = ro - rd * s0;
+      float al = (1.0 - s0 / sqrt(s0 * s0 + bImp * bImp)) / bImp;
+      vec3 bent = normalize(rd - normalize(c0) * al);
+      col += trF * stars(normalize(mix(rd, bent, 0.1)));
+    }
     o = vec4(col * uEnc, 1.0);
     return;
   }
@@ -271,13 +281,17 @@ void main() {
   // ray leaves the march as soon as it is outbound past RJ.
   const float RJ = 14.0;
   vec3 pos = ro, vel = rd;
-  float trav = 0.0;
+  float trav = 0.0, tr0 = 1.0;
   float s0 = dot(ro, rd);
   if (dot(ro, ro) > RJ * RJ && s0 < 0.0) {
     float s1 = -sqrt(RJ * RJ - bImp * bImp);
     float jl = s1 - s0;
     if (tH < jl) { col += hC; tH = 1e9; }
-    if (tP < jl) { o = vec4((col + shadePlanet(ro + rd * tP, rd, pP, pI)) * uEnc, 1.0); return; }
+    if (tP < jl) {
+      col += cP * shadePlanet(hpP, rd, pP, pI);
+      if (cP > 0.999) { o = vec4(col * uEnc, 1.0); return; }
+      tr0 = 1.0 - cP; tP = 1e9;
+    }
     vec3 c0 = ro - rd * s0;
     float bend = (s1 / sqrt(s1 * s1 + bImp * bImp) - s0 / sqrt(s0 * s0 + bImp * bImp)) / max(bImp, 1e-3);
     pos = ro + rd * jl;
@@ -286,7 +300,7 @@ void main() {
   }
   vec3 hv = cross(pos, vel);
   float h2 = dot(hv, hv);
-  float tr = 1.0, glow = 0.0, rmin = 1e9;
+  float tr = tr0, glow = 0.0, rmin = 1e9;
   bool stop = false;
   for (int i = 0; i < 160; i++) {
     float r2 = dot(pos, pos);
@@ -296,7 +310,11 @@ void main() {
     float dt = clamp(0.055 * r, 0.018, 1.2);
     float sl = dt * length(vel);
     if (trav + sl >= tH) { col += tr * hC; tH = 1e9; }
-    if (trav + sl >= tP) { col += tr * shadePlanet(ro + rd * tP, rd, pP, pI); stop = true; break; }
+    if (trav + sl >= tP) {
+      col += tr * cP * shadePlanet(hpP, rd, pP, pI);
+      tr *= 1.0 - cP; tP = 1e9;
+      if (tr < 0.01) { stop = true; break; }
+    }
     vec3 prev = pos;
     vel += -1.5 * h2 * pos / (r2 * r2 * r) * dt;
     pos += vel * dt;
@@ -315,8 +333,8 @@ void main() {
   if (!stop && dot(pos, pos) < 9.0) stop = true;   // still circling the photon sphere: dark
   if (!stop) {
     if (tH < 1e8) col += tr * hC;
-    if (tP < 1e8) col += tr * shadePlanet(ro + rd * tP, rd, pP, pI);   // behind the hole, drawn unlensed
-    else {
+    if (tP < 1e8) { col += tr * cP * shadePlanet(hpP, rd, pP, pI); tr *= 1.0 - cP; }   // behind the hole, unlensed
+    if (tr > 0.001) {
       // the rest of the bend, analytically; full lensing near the hole, eased off further out
       // so stars stay points instead of arcs
       vec3 vn = normalize(vel);
@@ -326,7 +344,10 @@ void main() {
       vec3 vEsc = normalize(vn - cc / bb * (1.0 - s / sqrt(s * s + bb * bb)) / bb);
       vec3 sd = normalize(mix(rd, vEsc, mix(0.1, 1.0, smoothstep(10.0, 2.8, rmin))));
       col += tr * stars(sd);
-      col += tr * vec3(1.0, 0.72, 0.45) * 0.35 * exp(-abs(rmin - 1.5) * 14.0);   // photon ring
+      // photon ring: placed by impact parameter, about a pixel wide at any distance, so it is a
+      // clean line instead of a string of beads
+      float ring = exp(-pow((bImp - 2.63) / max(length(ro) * pixA * 1.2, 0.006), 2.0));
+      col += tr * vec3(1.0, 0.72, 0.45) * 0.3 * ring;
     }
   }
   col += glow * vec3(1.0, 0.48, 0.18) * 0.09;
@@ -340,18 +361,38 @@ in vec2 v; out vec4 o;
 uniform sampler2D uCur;
 uniform sampler2D uPrev;
 uniform vec2 uTexel;
-uniform vec4 uC;
-uniform vec4 uP;
+uniform vec4 uC;          // current frame: used fraction, last valid uv
+uniform vec4 uP;          // history: the same, for the size it was drawn at
 uniform float uHist;
 uniform float uClamp;
+uniform float uAspect;
+// the camera now (0) and last frame (1): right, up, forward, and (shift.x, shift.y, tan)
+uniform vec3 uR0; uniform vec3 uU0; uniform vec3 uF0; uniform vec3 uS0;
+uniform vec3 uR1; uniform vec3 uU1; uniform vec3 uF1; uniform vec3 uS1;
 vec3 cur(vec2 off) { return texture(uCur, min(v * uC.xy + off * uTexel, uC.zw)).rgb; }
 void main() {
-  vec3 c = cur(vec2(0.0));
-  vec3 a = cur(vec2(1.0, 0.0)), b = cur(vec2(-1.0, 0.0)), d = cur(vec2(0.0, 1.0)), e = cur(vec2(0.0, -1.0));
-  vec3 mn = min(c, min(min(a, b), min(d, e))), mx = max(c, max(max(a, b), max(d, e)));
-  vec3 p = texture(uPrev, min(v * uP.xy, uP.zw)).rgb;   // same screen point, whatever size it was drawn at
-  p = mix(p, clamp(p, mn, mx), uClamp);
-  o = vec4(mix(c, p, uHist), 1.0);
+  // the neighbourhood's spread bounds how far history may stray (variance clipping)
+  vec3 c = vec3(0.0), m1 = vec3(0.0), m2 = vec3(0.0), mn = vec3(1e9), mx = vec3(-1e9);
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec3 s = cur(vec2(float(x), float(y)));
+      if (x == 0 && y == 0) c = s;
+      m1 += s; m2 += s * s; mn = min(mn, s); mx = max(mx, s);
+    }
+  }
+  m1 /= 9.0;
+  vec3 sd = sqrt(max(m2 / 9.0 - m1 * m1, 0.0));
+  vec3 lo = max(mn, m1 - 1.25 * sd), hi = min(mx, m1 + 1.25 * sd);
+  // reproject: where was this pixel's direction on last frame's screen?
+  vec2 sv = (v - 0.5) * vec2(2.0 * uAspect, 2.0) - uS0.xy;
+  vec3 d = normalize(uF0 + (sv.x * uR0 + sv.y * uU0) * uS0.z);
+  float z = dot(d, uF1);
+  vec2 pv = vec2(dot(d, uR1), dot(d, uU1)) / (max(z, 1e-4) * uS1.z) + uS1.xy;
+  vec2 vp = pv / vec2(2.0 * uAspect, 2.0) + 0.5;
+  float ok = (z > 0.0 && vp.x >= 0.0 && vp.y >= 0.0 && vp.x <= 1.0 && vp.y <= 1.0) ? 1.0 : 0.0;
+  vec3 p = texture(uPrev, min(vp * uP.xy, uP.zw)).rgb;
+  p = mix(p, clamp(p, lo, hi), uClamp);
+  o = vec4(mix(c, p, uHist * ok), 1.0);
 }
 `;
 
@@ -427,6 +468,8 @@ uniform sampler2D uScene;
 uniform sampler2D uBloom;
 uniform sampler2D uStreak;
 uniform vec4 uSF;
+uniform vec2 uSize;       // allocated size of the scene texture
+uniform float uUp;        // 1 when the scene is upscaled enough to want the bicubic filter
 uniform vec4 uBF;
 uniform vec4 uKF;
 uniform vec2 uRes;
@@ -440,10 +483,31 @@ uniform float uEnc;
 float h12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 vec3 at(sampler2D t, vec4 f, vec2 uv) { return texture(t, min(uv * f.xy, f.zw)).rgb; }
+// Catmull-Rom in five bilinear taps, clamped to the four nearest texels so bright light cannot ring
+vec3 sceneCR(vec2 uv) {
+  vec2 sp = uv * uSize;
+  vec2 t1 = floor(sp - 0.5) + 0.5;
+  vec2 f = sp - t1;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  vec2 w3 = f * f * (-0.5 + 0.5 * f);
+  vec2 w12 = w1 + w2;
+  vec2 p0 = min((t1 - 1.0) / uSize, uSF.zw), p3 = min((t1 + 2.0) / uSize, uSF.zw), p12 = min((t1 + w2 / w12) / uSize, uSF.zw);
+  vec3 r = texture(uScene, vec2(p12.x, p0.y)).rgb * (w12.x * w0.y) + texture(uScene, vec2(p0.x, p12.y)).rgb * (w0.x * w12.y)
+         + texture(uScene, p12).rgb * (w12.x * w12.y) + texture(uScene, vec2(p3.x, p12.y)).rgb * (w3.x * w12.y)
+         + texture(uScene, vec2(p12.x, p3.y)).rgb * (w12.x * w3.y);
+  r /= w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+  ivec2 i0 = ivec2(t1 - 0.5), lim = ivec2(uSF.zw * uSize);
+  vec3 a = texelFetch(uScene, min(i0, lim), 0).rgb, b = texelFetch(uScene, min(i0 + ivec2(1, 0), lim), 0).rgb;
+  vec3 c = texelFetch(uScene, min(i0 + ivec2(0, 1), lim), 0).rgb, d = texelFetch(uScene, min(i0 + ivec2(1, 1), lim), 0).rgb;
+  return clamp(r, min(min(a, b), min(c, d)), max(max(a, b), max(c, d)));
+}
 void main() {
   vec2 dc = v - 0.5;
-  vec2 ca = dc * dot(dc, dc) * 0.005;                       // lens fringing toward the edges
-  vec3 c = vec3(at(uScene, uSF, v - ca).r, at(uScene, uSF, v).g, at(uScene, uSF, v + ca).b);
+  vec3 c = uUp > 0.5 ? sceneCR(v * uSF.xy) : at(uScene, uSF, v);
+  vec2 ca = dc * dot(dc, dc) * 0.005;                       // lens fringing, only where it shows
+  if (length(ca * uRes) > 0.35) { c.r = at(uScene, uSF, v - ca).r; c.b = at(uScene, uSF, v + ca).b; }
   c += at(uBloom, uBF, v) * uBloomK;
   c += at(uStreak, uKF, v) * vec3(0.5, 0.68, 1.0) * uStreakK;
   c = c / uEnc * uExposure;

@@ -12,7 +12,7 @@ The only scripts are `bun run dev` and `bun run build`. The repo has no test run
 
 If `bun run dev` exits with `ENOSPC`, the machine has run out of inotify watchers; `CHOKIDAR_USEPOLLING=true bun run dev` works around it.
 
-To check performance, open the page with `?perf` (or press P) for a HUD of fps, frame time p95, GPU time and the render resolution. `?scale=0.6` pins the resolution so two changes can be compared at equal cost. GPU timings on a laptop iGPU are only meaningful while the machine is otherwise idle: under CPU load the iGPU stays at low clocks and reads two or three times slower.
+To check performance, open the page with `?perf` (or press P) for a HUD of fps, frame time p95, GPU time and the render resolution. `?scale=0.6` pins the render resolution and `?out=1.5` the output resolution, so two changes can be compared at equal cost; `?notimer` runs the governor as Safari would, without GPU timers. Test high-DPI screens with a Playwright context at `deviceScaleFactor: 2`. GPU timings on a laptop iGPU are only meaningful while the machine is otherwise idle: under CPU load the iGPU stays at low clocks and reads two or three times slower.
 
 ## Design language
 
@@ -35,15 +35,19 @@ Ink is warm white and the one Accent is amber. Display lines are Jost, uppercase
 **Rendering** (`galaxy/shaders.ts`, WebGL 2, linear HDR):
 - **Scene.** It marches Schwarzschild geodesics (r_s = 1, `a = -1.5 h² r / |r|⁵`) for the lensed Disk and sky.
   - Rays that never come within 12.5 r_s bend analytically. The straight stretch down to r = 14 is skipped with its bend added in closed form, and a ray leaves the march once it is outbound past 14.
-  - Planets use a straight-ray hit.
+  - Planets use a straight-ray hit. Their edges are anti-aliased analytically: a ray within half a pixel of a limb takes that share of the Planet and passes the rest to what lies behind.
+  - The photon ring is placed by impact parameter (b ≈ 2.63) and kept about a pixel wide, so it stays a clean line at any distance.
   - The Disk's turbulence and the galactic band are baked into textures once at start. Two flow layers re-seed and cross-fade so the Keplerian shear never smears.
   - Stars sit on a cube map so they stay round, and are sized in screen pixels.
-- **Accum.** Temporal accumulation with Halton jitter and neighbourhood clamping. It is relaxed during flights for a little shutter blur.
+- **Accum.** Temporal accumulation with 16-sample Halton jitter. History is reprojected by direction through last frame's camera, then clipped to the 3×3 neighbourhood's mean ± 1.25σ. It is relaxed during flights for a little shutter blur.
 - **Bloom.** A 13-tap downsample and tent upsample chain, plus a faint anamorphic streak.
-- **Final.** Chromatic fringing, an ACES curve, a natural vignette and 24 fps grain.
+- **Final.** A Catmull-Rom upscale clamped to the nearest texels (only when the scene is noticeably smaller than the output), chromatic fringing near the edges, an ACES curve, a natural vignette and 24 fps grain.
 - Never tone-map before Final.
 
-**Frame budget.** The Governor reads GPU time from `EXT_disjoint_timer_query_webgl2` and holds it in an 8–12 ms band by changing the render scale every 200 ms (40% to 100% of CSS pixels). Without the timer extension, it steps down when frames miss a 60 Hz deadline.
+**Frame budget.** Output is drawn at device pixels (up to 2×, within about 6 MP), and the scene may render up to that (within about 4.2 MP), so a retina screen is not stuck at half resolution.
+- **With GPU timers.** The Governor reads GPU time from `EXT_disjoint_timer_query_webgl2` and holds it in an 8–12 ms band by changing the render scale every 200 ms, from 40% up to the output resolution.
+- **Without timers** (Safari, some Macs). It watches for missed 60 Hz frames each second: it backs off and remembers that size as a ceiling for 20 s, and otherwise creeps up.
+- **Compositor-bound.** If frames keep missing while the GPU has room, the compositor is the bottleneck. After two bad 2.5 s windows the output drops half a step (2× → 1.5× → 1×), and after 20 s of clean frames it tries one step back up. A failed retry holds off for a minute.
 - Targets are allocated once at the largest size, and every pass draws into and samples a sub-rectangle (`region()`, with uv clamping). A resolution change therefore costs nothing and keeps the history.
 - Do not reallocate targets per change, allocate in the overlay loop, put `backdrop-filter` over the canvas, or build DOM mid-flight.
 - Chapter panels are built once while the browser is idle, with their images decoded ahead.
