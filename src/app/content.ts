@@ -2,7 +2,6 @@ export const profile = {
   name: "Tung Nguyen",
   role: "Applied AI Engineer",
   location: "Ho Chi Minh City, Vietnam",
-  coordinates: "10.8°N 106.7°E",
   email: "nguyenthanhtung020405@gmail.com",
   github: "https://github.com/nttung245",
   linkedin: "https://www.linkedin.com/in/nttung245/",
@@ -186,8 +185,7 @@ export const galaxy = {
   profile:
     "Applied AI Engineer in Ho Chi Minh City. I build services that stay up, wire APIs together, and hand the repetitive parts of a workflow to LLMs.",
   photo: new URL("../../my_picture/profile.webp", import.meta.url).href,
-  photoAlt: "Tung Nguyen from behind, facing the sea at dusk",
-  photoCaption: "Ho Chi Minh City · dusk",
+  photoAlt: "Tung Nguyen from behind, looking out to sea",
   skillsNote: "tools — the same ones drifting round the outer orbits.",
 };
 

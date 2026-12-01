@@ -67,7 +67,7 @@ export function Galaxy() {
 
       <div id="card" aria-hidden="true"><p className="k mono" /><p className="t display" /></div>
       <div id="intro" aria-hidden="true">
-        <p className="k mono">{profile.location.split(",")[0]} · {profile.coordinates}</p>
+        <p className="k mono">{profile.location}</p>
         <p className="t display">{profile.name}</p>
         <p className="s mono">{profile.role}</p>
       </div>
