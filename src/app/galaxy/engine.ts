@@ -1,0 +1,947 @@
+import { skillGroups } from "../content";
+import { CHAPTERS, chapterIndex } from "./chapters";
+import * as GLSL from "./shaders";
+
+/* The galaxy: one WebGL 2 canvas for the black hole, its disk, the planets and the sky (see
+   shaders.ts), a 2D canvas for the orbit lines, skill sprays and labels, and the camera, input,
+   letterbox, title cards, sound and frame-rate governor that tie them together. It drives the DOM
+   that Galaxy.tsx renders, by id, and returns a function that stops everything. */
+
+const SOURCES: Record<string, string> = {
+  "fs-scene": GLSL.SCENE, "fs-accum": GLSL.ACCUM, "fs-down": GLSL.DOWN, "fs-up": GLSL.UP,
+  "fs-streak": GLSL.STREAK, "fs-final": GLSL.FINAL, "fs-bake-disk": GLSL.BAKE_DISK, "fs-bake-sky": GLSL.BAKE_SKY,
+};
+
+export function startGalaxy(): () => void {
+  const life = new AbortController();
+  // window listeners go through this, so they all come off when the component unmounts
+  const addEventListener = (type: string, fn: any, opts: any = {}) => window.addEventListener(type, fn, { ...(typeof opts === "object" ? opts : {}), signal: life.signal });
+  let raf = 0;
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+  const session = { get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch {} } };
+
+  const CH = CHAPTERS;
+  const byId = (key) => chapterIndex(key);
+
+  /* =================== small vector kit =================== */
+  const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const len = (a) => Math.hypot(a[0], a[1], a[2]);
+  const norm = (a) => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+  const vlerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const smoother = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+  const rot = (v, k, a) => { const c = Math.cos(a), s = Math.sin(a); return add(add(mul(v, c), mul(cross(k, v), s)), mul(k, dot(k, v) * (1 - c))); };
+  const mulberry = (a) => () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const halton = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
+  // critically damped spring (smooth-damp)
+  function spring(s, target, time, dt) {
+    const w = 2 / time, x = w * dt, k = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+    const ch = s.x - target, tmp = (s.v + w * ch) * dt;
+    s.v = (s.v - w * tmp) * k; s.x = target + (ch + tmp) * k;
+    return s.x;
+  }
+  const S = (x) => ({ x, v: 0 });
+  function bezier(x1, y1, x2, y2) {
+    const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx, cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+    const sx = (t) => ((ax * t + bx) * t + cx) * t, sy = (t) => ((ay * t + by) * t + cy) * t, dx = (t) => (3 * ax * t + 2 * bx) * t + cx;
+    return (x) => {
+      if (x <= 0) return 0; if (x >= 1) return 1;
+      let t = x;
+      for (let i = 0; i < 8; i++) { const e = sx(t) - x, d = dx(t); if (Math.abs(e) < 1e-6 || !d) break; t = clamp(t - e / d); }
+      return sy(t);
+    };
+  }
+  const easeFlight = bezier(0.6, 0.0, 0.12, 1.0);   // a slow lift-off and a long glide in
+
+  /* =================== the system =================== */
+  const TILT = 0.24, ROLLP = 0.07;
+  const cT = Math.cos(TILT), sT = Math.sin(TILT), cR = Math.cos(ROLLP), sR = Math.sin(ROLLP);
+  function orbitPoint(r, th, y = 0) {
+    const x = r * Math.cos(th), z = r * Math.sin(th);
+    const y1 = y * cT - z * sT, z1 = y * sT + z * cT;
+    return [x * cR - y1 * sR, x * sR + y1 * cR, z1];
+  }
+  const omega = (r) => 2.2 * Math.pow(r, -1.5);
+
+  const heavy = new Set(["Python", "FastAPI", "Docker", "LangChain", "PostgreSQL", "Gemini / OpenAI", "Redis", "TypeScript", "Celery", "Next.js"]);
+  const skip = new Set(["JavaScript", "Bash", "Docker Compose", "Express", "Vite", "Tailwind", "Jenkins", "System design", "Node.js"]);
+  const mono = { "Gemini / OpenAI": "AI", "PostgreSQL": "PG", "TypeScript": "TS", "LlamaIndex": "LI", "LangChain": "LC", "ClickHouse": "CH", "Elasticsearch": "ES", "FalkorDB": "FK", "ChromaDB": "Ch", "GitHub Actions": "GA", "Next.js": "N", "FastAPI": "FA", "AutoGen": "AG", "CrewAI": "CR", "Airflow": "Af", "MLflow": "ML", "Grafana": "Gf", "Docker": "Dk", "Redis": "Rd", "Celery": "Ce", "React": "Re", "Python": "Py", "Rust": "Rs", "C++": "C+", "gRPC": "gR", "Go": "Go", "SQL": "SQ", "AWS": "AW", "GCP": "GC" };
+  const rnd = mulberry(7);
+  const NODES = [];
+  const rings = [13.1, 16.3, 19.5, 22.7, 25.9, 29.1, 32.4, 35.6];
+  skillGroups.forEach((g) => g.items.forEach((name) => {
+    if (skip.has(name)) return;
+    const w = heavy.has(name) ? 1 : 0.55;
+    const n = Math.round(10 + w * 26 + rnd() * 8);
+    const sprays = Array.from({ length: n }, () => {
+      const far = rnd() < 0.22;
+      return { a: rnd() * Math.PI * 2, l: (far ? 26 + rnd() * 30 : 13 + rnd() * 15) * (0.75 + w * 0.5), r: far ? 1.2 + rnd() * 2.6 : 0.7 + rnd() * 1.4, o: 0.35 + rnd() * 0.55, ph: rnd() * 6.28 };
+    });
+    // the spray is drawn from three cached paths at unit scale
+    const lines = new Path2D(), hiDots = new Path2D(), loDots = new Path2D();
+    sprays.forEach((sp) => {
+      const c = Math.cos(sp.a), sn = Math.sin(sp.a);
+      lines.moveTo(c * 9, sn * 9); lines.lineTo(c * sp.l, sn * sp.l);
+      const d = sp.o > 0.62 ? hiDots : loDots;
+      d.moveTo(c * sp.l + sp.r, sn * sp.l); d.arc(c * sp.l, sn * sp.l, sp.r, 0, Math.PI * 2);
+    });
+    // ...and rasterised once into a sprite, so each frame is one drawImage per node
+    const ext = Math.ceil(Math.max(...sprays.map((sp) => sp.l + sp.r)) + 3);
+    const SPR = Math.min(2.4, 1.6 * (devicePixelRatio || 1));
+    const sprite = document.createElement("canvas");
+    sprite.width = sprite.height = Math.ceil(ext * 2 * SPR);
+    const g2 = sprite.getContext("2d");
+    g2.translate(sprite.width / 2, sprite.height / 2); g2.scale(SPR, SPR);
+    g2.strokeStyle = "rgba(242,239,233,0.15)"; g2.lineWidth = 0.7; g2.stroke(lines);
+    g2.fillStyle = "rgba(242,239,233,0.8)"; g2.fill(hiDots);
+    g2.fillStyle = "rgba(242,239,233,0.48)"; g2.fill(loDots);
+    NODES.push({ name, group: g.name, mono: mono[name] || name.slice(0, 2), w, r: rings[Math.floor(rnd() * rings.length)] + (rnd() - 0.5) * 0.8, th: rnd() * Math.PI * 2, y: (rnd() - 0.5) * 1.2, spin: (rnd() - 0.5) * 0.05, rot: rnd() * 6.28, sprite, ext, tw: rnd() * 6.28, ring: heavy.has(name) && rnd() < 0.5 });
+  }));
+
+  /* =================== WebGL 2 pipeline =================== */
+  const glc = $("#gl");
+  const gl = glc.getContext("webgl2", { antialias: false, alpha: false, depth: false, stencil: false, premultipliedAlpha: false, powerPreference: "high-performance" });
+  const fail = (msg) => { const n = $("#nogl"); n.style.display = "grid"; n.firstElementChild.textContent = msg; $("#fade").classList.add("off"); };
+  if (!gl) { fail("This page needs WebGL 2."); return () => life.abort(); }
+  const hasFloat = !!gl.getExtension("EXT_color_buffer_float");
+  const IFMT = hasFloat ? gl.RGBA16F : gl.RGBA8, TYPE = hasFloat ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE, ENC = hasFloat ? 1 : 0.125;
+
+  function program(fsId) {
+    const make = (type, src) => {
+      const s = gl.createShader(type); gl.shaderSource(s, src.trim().replace("//#include noise", GLSL.NOISE)); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { const log = gl.getShaderInfoLog(s); console.error(fsId, log); fail("Shader error (" + fsId + "): " + log); }
+      return s;
+    };
+    const p = gl.createProgram();
+    gl.attachShader(p, make(gl.VERTEX_SHADER, GLSL.VS));
+    gl.attachShader(p, make(gl.FRAGMENT_SHADER, SOURCES[fsId]));
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) console.error(fsId, gl.getProgramInfoLog(p));
+    const cache = {};
+    const u = (n) => (n in cache ? cache[n] : (cache[n] = gl.getUniformLocation(p, n)));
+    return { p, u };
+  }
+  const P = { scene: program("fs-scene"), accum: program("fs-accum"), down: program("fs-down"), up: program("fs-up"), streak: program("fs-streak"), final: program("fs-final") };
+
+  const vao = gl.createVertexArray();
+  gl.bindVertexArray(vao);
+  const vbo = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+
+  function target(w, h) {
+    gl.activeTexture(gl.TEXTURE0);   // never disturb the baked textures parked on units 3 and 4
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, IFMT, w, h, 0, gl.RGBA, TYPE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    return { tex, fb, w, h };
+  }
+  const freeT = (t) => { if (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fb); } };
+  let T = null, histValid = false, hi = 0;
+  const histUsed = [[1, 1], [1, 1]];
+  // Targets are allocated once at the largest render size; each frame draws into a sub-rectangle
+  // of them, so the resolution can follow the GPU load every few frames without a single hitch.
+  function allocTargets() {
+    if (T) { freeT(T.scene); T.hist.forEach(freeT); T.bloom.forEach(freeT); freeT(T.sA); freeT(T.sB); }
+    const sw = Math.max(16, Math.round(W * SCALE_MAX)), sh = Math.max(16, Math.round(H * SCALE_MAX));
+    T = { scene: target(sw, sh), hist: [target(sw, sh), target(sw, sh)], bloom: [] };
+    let w = sw, h = sh;
+    for (let i = 0; i < 6; i++) { w = Math.max(2, w >> 1); h = Math.max(2, h >> 1); T.bloom.push(target(w, h)); }
+    T.sA = target(T.bloom[2].w, T.bloom[2].h); T.sB = target(T.bloom[2].w, T.bloom[2].h);
+    histValid = false;
+  }
+  const into = (t, w, h) => { gl.bindFramebuffer(gl.FRAMEBUFFER, t ? t.fb : null); gl.viewport(0, 0, t ? (w || t.w) : glc.width, t ? (h || t.h) : glc.height); };
+  const region = (t, w, h) => [w / t.w, h / t.h, (w - 0.5) / t.w, (h - 0.5) / t.h];   // used fraction, last valid uv
+  const bind = (unit, t) => { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t.tex); };
+  const draw = () => gl.drawArrays(gl.TRIANGLES, 0, 3);
+  function bake(fsId, w, h) {
+    const t = target(w, h);
+    gl.bindTexture(gl.TEXTURE_2D, t.tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    const pr = program(fsId);
+    gl.useProgram(pr.p); into(t); draw();
+    gl.deleteFramebuffer(t.fb); gl.deleteProgram(pr.p);
+    return t;
+  }
+  const diskTex = bake("fs-bake-disk", 1024, 512), skyTex = bake("fs-bake-sky", 1024, 512);
+  gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, diskTex.tex);
+  gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, skyTex.tex);
+  gl.useProgram(P.scene.p); gl.uniform1i(P.scene.u("uDiskTex"), 3); gl.uniform1i(P.scene.u("uSkyTex"), 4);
+
+  // GPU timing (where the browser allows it) drives the resolution governor
+  const tq = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+  const queries = [];
+  let gpuMs = 0;
+  const gpuLog = [];
+  function gpuPoll() {
+    if (!tq) return;
+    const disjoint = gl.getParameter(tq.GPU_DISJOINT_EXT);
+    while (queries.length && gl.getQueryParameter(queries[0], gl.QUERY_RESULT_AVAILABLE)) {
+      const q = queries.shift();
+      if (!disjoint) { const ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6; gpuMs = gpuMs ? gpuMs + (ms - gpuMs) * 0.3 : ms; gpuLog.push(ms); if (gpuLog.length > 120) gpuLog.shift(); }
+      gl.deleteQuery(q);
+    }
+  }
+  const plBuf = new Float32Array(28), piBuf = new Float32Array(28);
+
+  /* =================== sizing =================== */
+  const ov = $("#ov"), ctx = ov.getContext("2d");
+  let W = innerWidth, H = innerHeight, DPR = 1;
+  const SCALE_MAX = clamp(Math.sqrt(2.6e6 / (innerWidth * innerHeight)), 0.5, 1);
+  const fixedScale = parseFloat(new URLSearchParams(location.search).get("scale"));   // ?scale=0.6 pins it (testing)
+  let scale = fixedScale > 0 ? Math.min(fixedScale, SCALE_MAX) : clamp(Math.sqrt(0.8e6 / (innerWidth * innerHeight)), 0.4, SCALE_MAX);
+  let RW = 1, RH = 1;
+  let heroBox = null;
+  const measureHero = () => { heroBox = $("#hero").getBoundingClientRect(); };
+  function resize() {
+    W = innerWidth; H = innerHeight; DPR = Math.min(devicePixelRatio || 1, 2);
+    scale = Math.min(scale, SCALE_MAX);
+    const cd = Math.min(DPR, 1.5);
+    glc.width = Math.round(W * cd); glc.height = Math.round(H * cd);
+    ov.width = Math.round(W * DPR); ov.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    allocTargets();
+    applyBars();
+    measureHero();
+  }
+  const quiet = (x, y) => {
+    if (!heroBox || mode !== "orbit") return 1;
+    const dx = Math.max(heroBox.left - 30 - x, 0, x - heroBox.right - 30), dy = Math.max(heroBox.top - 30 - y, 0, y - heroBox.bottom - 30);
+    return clamp(0.16 + Math.hypot(dx, dy) / 60, 0.16, 1);
+  };
+
+  /* =================== letterbox =================== */
+  let barRatio = 2.39;
+  function applyBars() {
+    let h = 0;
+    if (barRatio) {
+      h = W / H < 1 ? Math.round(H * 0.07) : Math.max(0, Math.round((H - W / barRatio) / 2));
+      if (document.body.classList.contains("landed")) h = Math.max(h, 46);
+    }
+    $$(".bar").forEach((b) => (b.style.height = h + "px"));
+    // only the four elements that sit against the bars read --bar, so only they restyle
+    ["#panel", "#card", "#intro", "#skip"].forEach((sel) => $(sel)?.style.setProperty("--bar", h + "px"));
+  }
+  const setBars = (r) => { barRatio = r; applyBars(); };
+
+  /* =================== sound (synthesized, opt-in) =================== */
+  const Sound = (() => {
+    let ac = null, master, rumble, rumbleF, slots = [], chordI = 0, nextChord = 0, tickNext = 0, on = false;
+    const chords = [
+      [110.0, 164.81, 246.94, 261.63, 329.63],   // A minor, added ninth
+      [87.31, 130.81, 164.81, 220.0, 261.63],    // F major seventh
+      [82.41, 130.81, 196.0, 261.63, 329.63],    // C over E
+      [98.0, 146.83, 196.0, 261.63, 293.66],     // G suspended
+    ];
+    const noiseBuf = (sec, brown) => {
+      const n = Math.round(ac.sampleRate * sec), b = ac.createBuffer(1, n, ac.sampleRate), d = b.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < n; i++) { const w = Math.random() * 2 - 1; if (brown) { last = (last + 0.02 * w) / 1.02; d[i] = last * 3.5; } else d[i] = w; }
+      return b;
+    };
+    function start() {
+      ac = new (window.AudioContext || window.webkitAudioContext)();
+      master = ac.createGain(); master.gain.value = 0;
+      const comp = ac.createDynamicsCompressor(); comp.threshold.value = -18; comp.ratio.value = 3;
+      master.connect(comp); comp.connect(ac.destination);
+      // a long, dark hall
+      const verb = ac.createConvolver();
+      const n = Math.round(ac.sampleRate * 6), ir = ac.createBuffer(2, n, ac.sampleRate);
+      for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 2.6); }
+      verb.buffer = ir;
+      const wet = ac.createGain(); wet.gain.value = 0.75; verb.connect(wet); wet.connect(master);
+      const dry = ac.createGain(); dry.gain.value = 0.3; dry.connect(master);
+      // organ pad: additive pipe tone, two detuned ranks per voice, slow filter breathing
+      const pad = ac.createGain(); pad.gain.value = 0.045;
+      const padF = ac.createBiquadFilter(); padF.type = "lowpass"; padF.frequency.value = 760; padF.Q.value = 0.4;
+      pad.connect(padF); padF.connect(dry); padF.connect(verb);
+      const lfo = ac.createOscillator(); lfo.frequency.value = 0.043; const lg = ac.createGain(); lg.gain.value = 300; lfo.connect(lg); lg.connect(padF.frequency); lfo.start();
+      const real = new Float32Array([0, 1, 0.55, 0.32, 0.22, 0.12, 0.08, 0.05, 0.03]);
+      const wave = ac.createPeriodicWave(real, new Float32Array(real.length));
+      chords[0].forEach((f, i) => {
+        const g = ac.createGain(); g.gain.value = [0.5, 0.42, 0.3, 0.26, 0.2][i];
+        const oscs = [-4, 4].map((cents) => { const o = ac.createOscillator(); o.setPeriodicWave(wave); o.frequency.value = f; o.detune.value = cents; o.connect(g); o.start(); return o; });
+        const t = ac.createOscillator(); t.frequency.value = 0.06 + i * 0.021; const tg = ac.createGain(); tg.gain.value = 0.1; t.connect(tg); tg.connect(g.gain); t.start();
+        g.connect(pad);
+        slots.push(oscs);
+      });
+      // deep space rumble that rises with camera speed
+      const ns = ac.createBufferSource(); ns.buffer = noiseBuf(4, true); ns.loop = true;
+      rumbleF = ac.createBiquadFilter(); rumbleF.type = "lowpass"; rumbleF.frequency.value = 95;
+      rumble = ac.createGain(); rumble.gain.value = 0.16;
+      ns.connect(rumbleF); rumbleF.connect(rumble); rumble.connect(dry); ns.start();
+      nextChord = ac.currentTime + 14;
+    }
+    function set(v) {
+      on = v;
+      document.body.classList.toggle("sound", v);
+      $("#snd").setAttribute("aria-pressed", String(v));
+      store.set("ix-sound", v ? "1" : "0");
+      if (v) {
+        if (!ac) start();
+        ac.resume();
+        master.gain.cancelScheduledValues(ac.currentTime);
+        master.gain.setTargetAtTime(0.9, ac.currentTime, 1.8);
+      } else if (ac) master.gain.setTargetAtTime(0, ac.currentTime, 0.35);
+    }
+    function tick(t) {   // a clock on the surface; it slows with the clock rate
+      const b = ac.createBufferSource(); b.buffer = noiseBuf(0.03, false);
+      const hp = ac.createBiquadFilter(); hp.type = "bandpass"; hp.frequency.value = 3200; hp.Q.value = 1.4;
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0, t); g.gain.linearRampToValueAtTime(0.35, t + 0.002); g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+      b.connect(hp); hp.connect(g); g.connect(master); b.start(t); b.stop(t + 0.06);
+    }
+    function whoosh(sec) {
+      if (!ac || !on) return;
+      const t = ac.currentTime;
+      const b = ac.createBufferSource(); b.buffer = noiseBuf(sec + 0.5, false);
+      const bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 0.7;
+      bp.frequency.setValueAtTime(160, t); bp.frequency.exponentialRampToValueAtTime(900, t + sec * 0.5); bp.frequency.exponentialRampToValueAtTime(140, t + sec);
+      const g = ac.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.09, t + sec * 0.5); g.gain.exponentialRampToValueAtTime(0.0001, t + sec);
+      b.connect(bp); bp.connect(g); g.connect(master); b.start(t); b.stop(t + sec + 0.4);
+    }
+    function update(speed, landed, rate) {
+      if (!ac || !on) return;
+      const t = ac.currentTime;
+      rumble.gain.setTargetAtTime(0.14 + speed * 0.9, t, 0.25);
+      rumbleF.frequency.setTargetAtTime(85 + speed * 240, t, 0.25);
+      if (t > nextChord) {
+        chordI = (chordI + 1) % chords.length;
+        chords[chordI].forEach((f, i) => slots[i].forEach((o) => o.frequency.setTargetAtTime(f, t, 1.8)));
+        nextChord = t + 14;
+      }
+      if (landed) { if (t >= tickNext) { tick(t + 0.02); tickNext = t + 1.25 / rate; } }
+      else tickNext = t + 1.0;
+    }
+    const stop = () => { if (ac) ac.close().catch(() => {}); };
+    return { set, update, whoosh, stop, get on() { return on; } };
+  })();
+  $("#snd").addEventListener("click", () => Sound.set(!Sound.on));
+  if (store.get("ix-sound") === "1") {
+    document.body.classList.add("sound");
+    const wake = () => { Sound.set(true); removeEventListener("pointerdown", wake); removeEventListener("keydown", wake); };
+    addEventListener("pointerdown", wake); addEventListener("keydown", wake);
+  }
+
+  /* =================== cameras =================== */
+  const FOV_ORBIT = 36 * Math.PI / 180, FOV_LAND = 46 * Math.PI / 180;
+  const orbitT = { yaw: 0.42, pitch: 0.2, dist: 44 };                         // targets (input + drift)
+  const orb = { yaw: S(0.42), pitch: S(0.2), dist: S(44) };                    // smoothed
+  const par = { x: S(0), y: S(0) };                                            // pointer parallax
+  let ptr = [0, 0];
+  const narrow = () => W / H < 1;
+  const float = (t) => reduce ? { y: 0, p: 0, d: 0, r: 0 } : {
+    y: 0.012 * Math.sin(t * 0.071) + 0.006 * Math.sin(t * 0.133 + 1.3),
+    p: 0.011 * Math.sin(t * 0.09 + 0.4) + 0.005 * Math.sin(t * 0.21 + 2.0),
+    d: 0.7 * Math.sin(t * 0.05 + 0.7),
+    r: 0.006 * Math.sin(t * 0.061 + 2.1),
+  };
+  function orbitCam(y = orb.yaw.x, p = orb.pitch.x, d = orb.dist.x, t = performance.now() / 1000) {
+    const f = float(t);
+    y += f.y + par.x.x * 0.035; p += f.p - par.y.x * 0.02; d += f.d;
+    const shift = narrow() ? [0, 0.34] : [0.16 * (W / H), 0.05];
+    return { pos: [d * Math.cos(p) * Math.sin(y), d * Math.sin(p), d * Math.cos(p) * Math.cos(y)], look: [0, 0, 0], up: [0, 1, 0], shift, fov: FOV_ORBIT, roll: f.r };
+  }
+  // On the planet: just above its surface, the disk rising over the limb.
+  function landingCam(i) {
+    const c = CH[i], Pp = planetPos[i], R = c.R;
+    const r = len(Pp), h = mul(Pp, -1 / r);
+    const e2 = norm(sub([0, 1, 0], mul(h, h[1])));
+    const Tn = Math.tan(FOV_LAND / 2);
+    const alt = 0.13 * R;
+    const rhoA = Math.asin(R / (R + alt));
+    const yh = narrow() ? 0.5 : 0.2, yl = narrow() ? -0.05 : -0.46;
+    const gap = Math.atan(yh * Tn) - Math.atan(yl * Tn);
+    const beta = Math.max(0.03, Math.PI / 2 - rhoA - gap);
+    const nH = norm(add(mul(e2, Math.cos(beta)), mul(h, -Math.sin(beta))));
+    const t = performance.now() / 1000;
+    const drift = reduce ? 0 : 1;
+    const pos = add(Pp, mul(nH, R + alt + drift * Math.sin(t * 0.31) * 0.005 * R));
+    let fwd = norm(mul(pos, -1));
+    fwd = rot(fwd, nH, (narrow() ? 0 : Math.atan(0.4 * (W / H) * Tn)) + drift * (Math.sin(t * 0.17) * 0.006 + 0.003 * Math.sin(t * 0.41)) - par.x.x * 0.022);
+    const right = norm(cross(fwd, nH));
+    fwd = rot(fwd, right, -Math.atan(yh * Tn) + drift * Math.sin(t * 0.23 + 1) * 0.003 - par.y.x * 0.014);
+    return { pos, look: add(pos, fwd), up: nH, shift: [0, 0], fov: FOV_LAND, roll: -0.035 + drift * 0.004 * Math.sin(t * 0.19) };
+  }
+  const cyl = (p) => [Math.hypot(p[0], p[2]), Math.atan2(p[2], p[0]), p[1]];
+  const wrap = (a) => ((a + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  function camLerp(A, B, e, lift) {
+    const a = cyl(A.pos), b = cyl(B.pos), dth = wrap(b[1] - a[1]);
+    const r = lerp(a[0], b[0], e), th = a[1] + dth * e, y = lerp(a[2], b[2], e) + Math.sin(Math.PI * e) * lift;
+    const pos = [r * Math.cos(th), y, r * Math.sin(th)];
+    const eL = smoother(clamp(e * 1.1));
+    const fwd = norm(vlerp(norm(sub(A.look, A.pos)), norm(sub(B.look, B.pos)), eL));
+    return { pos, look: add(pos, fwd), up: norm(vlerp(A.up, B.up, e)), shift: [lerp(A.shift[0], B.shift[0], e), lerp(A.shift[1], B.shift[1], e)], fov: lerp(A.fov, B.fov, e), roll: lerp(A.roll, B.roll, e) };
+  }
+  function basis(c) {
+    const fwd = norm(sub(c.look, c.pos));
+    let right = norm(cross(fwd, c.up));
+    let up = cross(right, fwd);
+    if (c.roll) { right = rot(right, fwd, c.roll); up = rot(up, fwd, c.roll); }
+    return { pos: c.pos, fwd, right, up, shift: c.shift, tan: Math.tan(c.fov / 2) };
+  }
+  function project(B, Pt) {
+    const d = sub(Pt, B.pos), z = dot(d, B.fwd);
+    if (z < 0.05) return null;
+    const k = 1 / (z * B.tan);
+    const sx = dot(d, B.right) * k + B.shift[0], sy = dot(d, B.up) * k + B.shift[1];
+    return { x: W / 2 + (sx * H) / 2, y: H / 2 - (sy * H) / 2, z, k: (H / 2) * k };
+  }
+
+  /* =================== state =================== */
+  let mode = "intro";            // intro | orbit | fly | landed
+  let flight = null, current = -1, seq = 0, hover = -1, hoverNode = -1;
+  let simT = 0, diskT = 0, ts = 1, tsTarget = 1, overA = 0, fade = 0, exposure = 1;
+  let cam = null, prevPos = null, camSpeed = 0;
+  const planetPos = CH.map(() => [0, 0, 0]);
+  const t0 = performance.now();
+  let introStart = t0;
+  const playIntro = !reduce && session.get("ix-intro") !== "1";
+  const INTRO = 9000;
+  const introFrom = { yaw: -0.8, pitch: 0.028, dist: 15 };
+
+  const labels = CH.map((c, i) => {
+    const b = document.createElement("button");
+    b.className = "plabel mono";
+    b.innerHTML = `<i>${c.num}</i>${c.topic}`;
+    b.addEventListener("click", () => land(i));
+    b.addEventListener("pointerenter", () => (hover = i));
+    b.addEventListener("pointerleave", () => (hover = -1));
+    b.addEventListener("focus", () => (hover = i));
+    b.addEventListener("blur", () => (hover = -1));
+    $("#labels").appendChild(b);
+    return b;
+  });
+  CH.forEach((c, i) => {
+    const b = document.createElement("button");
+    b.innerHTML = `<i>${c.num}</i>${c.topic}`;
+    b.addEventListener("click", () => land(i));
+    b.addEventListener("pointerenter", () => (hover = i));
+    b.addEventListener("pointerleave", () => (hover = -1));
+    $("#chapters").appendChild(b);
+  });
+  const chapterBtns = $$("#chapters button");
+
+  function setMode(m) {
+    mode = m;
+    document.body.classList.remove("intro", "orbit", "fly", "landed");
+    document.body.classList.add(m);
+    applyBars();
+  }
+  function fly(to, dur, lift, onEnd) {
+    flight = { from: cam, to, t0: performance.now(), dur: reduce ? 1 : dur, lift, onEnd };
+    setMode("fly");
+    Sound.whoosh(dur / 1000);
+  }
+  const flightDur = (A, B, base) => { const a = cyl(A.pos), b = cyl(B.pos); return clamp(base + 1100 * Math.abs(wrap(b[1] - a[1])) / Math.PI + 22 * Math.abs(a[0] - b[0]), base, base + 1800); };
+
+  function land(i, push = true) {
+    if (i < 0 || i >= CH.length) return;
+    if (mode === "intro") endIntro(true);
+    const fromPlanet = mode === "landed" || (mode === "fly" && current >= 0);
+    current = i; hover = -1; tsTarget = 0;
+    const s = ++seq;
+    document.body.classList.remove("reading");
+    $("#card").classList.remove("show");
+    setBars(2.39);
+    const to = () => landingCam(i);
+    const dur = flightDur(cam, to(), fromPlanet ? 2800 : 3300);
+    fly(to, dur, fromPlanet ? 2.4 : 1.6, () => {
+      setMode("landed");
+      setBars(2.1);
+      after(s, 1100, () => $("#card").classList.remove("show"));
+      after(s, 1450, () => openPanel(i));
+    });
+    after(s, reduce ? 0 : dur * 0.6, () => {
+      $("#card .k").textContent = `Chapter ${CH[i].num}`;
+      $("#card .t").textContent = CH[i].topic;
+      $("#card").classList.add("show");
+    });
+    if (push) history.pushState({ i }, "", "#" + CH[i].id);
+  }
+
+  function leave(push = true) {
+    if (mode === "orbit" || mode === "intro") return;
+    const s = ++seq;
+    document.body.classList.remove("reading");
+    $("#card").classList.remove("show");
+    current = -1; tsTarget = 1;
+    const dur = flightDur(cam, orbitCam(), 3000);
+    fly(() => orbitCam(), dur, 1.8, () => setMode("orbit"));
+    after(s, reduce ? 0 : dur * 0.62, () => setBars(0));
+    if (push) history.pushState({}, "", location.pathname + location.search);
+  }
+
+  // Every chapter is built once while the browser is idle (images decoded ahead), so opening one is
+  // only a visibility switch, never a parse-and-layout hitch mid-shot.
+  const panels = [];
+  function buildPanels() {
+    if (panels.length) return;
+    const p = $("#panel");
+    CH.forEach((c, i) => {
+      const sec = document.createElement("section");
+      sec.className = "chap"; sec.hidden = true;
+      sec.innerHTML = `<p class="p-kicker mono">Chapter ${c.num} · ${c.orbit.toFixed(1)} R<sub>s</sub></p><h2 class="p-title display">${c.topic}</h2>` + c.body() +
+        `<nav class="p-next">${i > 0 ? `<button data-to="${i - 1}"><small class="mono">Previous</small>← ${CH[i - 1].topic}</button>` : "<span></span>"}${i < CH.length - 1 ? `<button data-to="${i + 1}"><small class="mono">Next planet</small>${CH[i + 1].topic} →</button>` : `<button data-home><small class="mono">Mission end</small>Return to orbit →</button>`}</nav>`;
+      [...sec.children].forEach((el, k) => el.style.setProperty("--i", k));
+      sec.querySelectorAll("img").forEach((im) => { im.decoding = "async"; if (im.decode) im.decode().catch(() => {}); });
+      p.appendChild(sec);
+      panels[i] = sec;
+    });
+  }
+  (window.requestIdleCallback || ((f) => setTimeout(f, 300)))(buildPanels, { timeout: 2500 });
+
+  function openPanel(i) {
+    const c = CH[i], p = $("#panel");
+    buildPanels();
+    panels.forEach((sec, k) => (sec.hidden = k !== i));
+    p.scrollTop = 0;
+    const rate = Math.sqrt(1 - 1 / c.orbit);
+    $(".bar.bot [data-prev]").textContent = i > 0 ? `← ${CH[i - 1].topic}` : "";
+    $(".bar.bot [data-next]").textContent = i < CH.length - 1 ? `${CH[i + 1].topic} →` : "";
+    $(".bar.top .hud-l").innerHTML = `Chapter ${c.num} &nbsp;·&nbsp; <b>${c.topic}</b>`;
+    $(".bar.top .hud-r").innerHTML = `<span>Orbit ${c.orbit.toFixed(1)} R<sub>s</sub></span><span>Clock ${rate.toFixed(3)}×</span><span>1 h here = ${(1 / rate).toFixed(2)} h far away</span>`;
+    requestAnimationFrame(() => document.body.classList.add("reading"));
+  }
+
+  function after(s, ms, fn) { setTimeout(() => { if (s === seq) fn(); }, ms); }
+
+  function endIntro(fast) {
+    if (mode !== "intro") return;
+    session.set("ix-intro", "1");
+    $$("#intro > *").forEach((e) => e.classList.remove("show"));
+    $("#fade").classList.add("off");
+    setBars(0);
+    if (fast) { fade = Math.max(fade, 0.6); setMode("orbit"); cam = orbitCam(); flight = null; }
+    else fly(() => orbitCam(), 1600, 0, () => setMode("orbit"));
+    const i = byId(location.hash.slice(1));
+    if (i >= 0 && !fast) setTimeout(() => land(i, false), 1700);
+  }
+
+  /* =================== input =================== */
+  const stage = $("#stage");
+  let down = null;
+  stage.addEventListener("pointerdown", (e) => {
+    if (mode === "intro") { endIntro(false); return; }
+    down = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, lt: performance.now(), vx: 0, vy: 0, moved: false };
+    stage.setPointerCapture(e.pointerId);
+  });
+  addEventListener("pointermove", (e) => { ptr = [(e.clientX / W) * 2 - 1, (e.clientY / H) * 2 - 1]; });
+  stage.addEventListener("pointermove", (e) => {
+    if (down) {
+      const now = performance.now(), dx = e.clientX - down.lx, dy = e.clientY - down.ly, dtm = Math.max(1, now - down.lt);
+      if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 5) { down.moved = true; stage.classList.add("drag"); }
+      if (down.moved && mode === "orbit") {
+        orbitT.yaw -= dx * 0.0045;
+        orbitT.pitch = clamp(orbitT.pitch + dy * 0.003, 0.05, 0.6);
+        down.vx = lerp(down.vx, dx / dtm, 0.5); down.vy = lerp(down.vy, dy / dtm, 0.5);
+      }
+      down.lx = e.clientX; down.ly = e.clientY; down.lt = now;
+      return;
+    }
+    if (mode === "orbit") pick(e.clientX, e.clientY);
+  });
+  stage.addEventListener("pointerup", (e) => {
+    stage.classList.remove("drag");
+    if (down && down.moved && mode === "orbit") {   // a flick keeps turning a little
+      orbitT.yaw -= down.vx * 0.0045 * 120;
+      orbitT.pitch = clamp(orbitT.pitch + down.vy * 0.003 * 80, 0.05, 0.6);
+    }
+    if (down && !down.moved && mode === "orbit") {
+      pick(e.clientX, e.clientY);
+      if (hover >= 0) land(hover);
+      else if (hoverNode >= 0) land(byId("skills"));
+    }
+    down = null;
+  });
+  stage.addEventListener("pointerleave", () => { if (!down) { hover = -1; hoverNode = -1; $("#tip").style.opacity = 0; } });
+  addEventListener("wheel", (e) => { if (mode === "orbit" && !e.target.closest("#panel")) orbitT.dist = clamp(orbitT.dist + e.deltaY * 0.014, 30, 60); }, { passive: true });
+
+  let screenPlanets = [], screenNodes = [];
+  function pick(x, y) {
+    let best = -1, bd = 1e9;
+    screenPlanets.forEach((s, i) => { if (!s || s.occ) return; const d = Math.hypot(x - s.x, y - s.y); if (d < Math.max(s.pr * 1.5, 18) && d < bd) { bd = d; best = i; } });
+    hover = best; hoverNode = -1;
+    if (best < 0) {
+      let nb = 1e9;
+      screenNodes.forEach((s, i) => { if (!s) return; const d = Math.hypot(x - s.x, y - s.y); if (d < 15 * s.s + 4 && d < nb) { nb = d; hoverNode = i; } });
+    }
+    stage.classList.toggle("point", hover >= 0 || hoverNode >= 0);
+    const tip = $("#tip");
+    if (hoverNode >= 0) {
+      const n = NODES[hoverNode];
+      tip.innerHTML = `${n.name}<span>${n.group}</span>`;
+      tip.style.transform = `translate(${x + 16}px, ${y + 14}px)`;
+      tip.style.opacity = 1;
+    } else tip.style.opacity = 0;
+  }
+
+  addEventListener("keydown", (e) => {
+    if (mode === "intro") { endIntro(false); return; }
+    if (e.key === "Escape") leave();
+    if (mode === "landed" || (mode === "fly" && current >= 0)) {
+      if (e.key === "ArrowRight" && current < CH.length - 1) land(current + 1);
+      if (e.key === "ArrowLeft" && current > 0) land(current - 1);
+    }
+  });
+  document.addEventListener("click", (e: any) => {
+    const t = e.target.closest("[data-go],[data-to],[data-home],[data-prev],[data-next]");
+    if (!t) return;
+    if (t.dataset.go) land(byId(t.dataset.go));
+    else if (t.dataset.to) land(+t.dataset.to);
+    else if (t.hasAttribute("data-home")) leave();
+    else if (t.hasAttribute("data-prev") && current > 0) land(current - 1);
+    else if (t.hasAttribute("data-next") && current >= 0 && current < CH.length - 1) land(current + 1);
+  }, { signal: life.signal });
+  $("#skip").addEventListener("click", () => endIntro(false));
+  addEventListener("popstate", () => { const i = byId(location.hash.slice(1)); if (i >= 0) land(i, false); else leave(false); });
+  addEventListener("resize", resize);
+
+  /* =================== overlay: orbits, skill sprays, labels =================== */
+  const ORBITS = [...CH.map((c) => c.orbit), 34.0, 37.4];
+  const ORB_N = 220;
+  const ORB_PTS = ORBITS.map((r) => { const a = new Float32Array((ORB_N + 1) * 3); for (let k = 0; k <= ORB_N; k++) a.set(orbitPoint(r, (k / ORB_N) * Math.PI * 2), k * 3); return a; });
+  const labOpacity = CH.map(() => -1);
+  function drawOverlay(B, t) {
+    ctx.clearRect(0, 0, W, H);
+    screenPlanets = []; screenNodes = [];
+    if (overA < 0.01) return;
+    const hole = project(B, [0, 0, 0]);
+    const shadowPx = hole ? 2.6 * hole.k * 1.06 : 0;
+    const hidden = (p) => hole && p.z > hole.z && Math.hypot(p.x - hole.x, p.y - hole.y) < shadowPx;
+
+    ctx.lineWidth = 1;
+    const [cx, cy, cz] = B.pos, [fx, fy, fz] = B.fwd, [rx, ry, rz] = B.right, [ux, uy, uz] = B.up;
+    const tn = B.tan, sx0 = B.shift[0], sy0 = B.shift[1], hw = W / 2, hh = H / 2;
+    const hz = hole ? hole.z : 1e9, hx = hole ? hole.x : 0, hy = hole ? hole.y : 0, sh2 = shadowPx * shadowPx;
+    ORBITS.forEach((r, oi) => {
+      const hot = oi < CH.length && oi === hover;
+      const front = new Path2D(), back = new Path2D();
+      const pts = ORB_PTS[oi];
+      let pen = false, px = 0, py = 0;
+      for (let k = 0; k <= ORB_N; k++) {
+        const dx = pts[k * 3] - cx, dy = pts[k * 3 + 1] - cy, dz = pts[k * 3 + 2] - cz;
+        const z = dx * fx + dy * fy + dz * fz;
+        if (z < 0.05) { pen = false; continue; }
+        const kk = 1 / (z * tn);
+        const X = hw + ((dx * rx + dy * ry + dz * rz) * kk + sx0) * hh, Y = hh - ((dx * ux + dy * uy + dz * uz) * kk + sy0) * hh;
+        const behind = z > hz;
+        if ((behind && (X - hx) * (X - hx) + (Y - hy) * (Y - hy) < sh2) || X < -400 || X > W + 400 || Y < -400 || Y > H + 400) { pen = false; continue; }
+        if (pen) { const path = behind ? back : front; path.moveTo(px, py); path.lineTo(X, Y); }
+        px = X; py = Y; pen = true;
+      }
+      const base = oi < CH.length ? 0.14 : 0.075;
+      ctx.strokeStyle = hot ? `rgba(240,196,142,${0.55 * overA})` : `rgba(242,239,233,${base * overA})`;
+      ctx.stroke(front);
+      ctx.strokeStyle = hot ? `rgba(240,196,142,${0.28 * overA})` : `rgba(242,239,233,${base * 0.42 * overA})`;
+      ctx.stroke(back);
+    });
+
+    const list = NODES.map((n, i) => {
+      const p = project(B, orbitPoint(n.r, n.th + simT * omega(n.r), n.y));
+      return p && !hidden(p) && p.x > -90 && p.x < W + 90 && p.y > -90 && p.y < H + 90 ? { n, i, p } : null;
+    }).filter(Boolean).sort((a, b) => b.p.z - a.p.z);
+    list.forEach(({ n, i, p }) => {
+      const s = clamp(p.k / 32, 0.45, 1.25);
+      screenNodes[i] = { x: p.x, y: p.y, s };
+      const hot = i === hoverNode;
+      const a = overA * clamp(1.25 - p.z / 70, 0.35, 1) * quiet(p.x, p.y);
+      if (a < 0.01) return;
+      const sc = s * (hot ? 1.15 : 1), tw = 0.85 + 0.15 * Math.sin(t * 0.9 + n.tw), e = n.ext * sc;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(n.rot + t * n.spin);
+      ctx.globalAlpha = Math.min(1, a * tw * (hot ? 1.5 : 1));
+      ctx.drawImage(n.sprite, -e, -e, e * 2, e * 2);
+      ctx.restore();
+      const R = 11 * s;
+      ctx.fillStyle = `rgba(8,8,10,${0.92 * a})`;
+      ctx.strokeStyle = hot ? `rgba(240,196,142,${0.9 * overA})` : `rgba(242,239,233,${0.2 * a})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.arc(p.x, p.y, R, 0, 6.283); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = `rgba(242,239,233,${(hot ? 1 : 0.8) * a})`;
+      ctx.font = `500 ${Math.max(7, 8.2 * s)}px "IBM Plex Mono", ui-monospace, monospace`;
+      ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      ctx.fillText(n.mono, p.x, p.y + 0.5);
+      if (n.ring) {
+        const pulse = 0.5 + 0.5 * Math.sin(t * 0.8 + i);
+        ctx.strokeStyle = `rgba(240,196,142,${(0.22 + 0.3 * pulse) * a})`;
+        ctx.beginPath(); ctx.arc(p.x + 22 * s, p.y - 14 * s, 9 * s, 0, 6.283); ctx.stroke();
+      }
+    });
+
+    CH.forEach((c, i) => {
+      const p = project(B, planetPos[i]);
+      const lab = labels[i];
+      if (!p) { if (labOpacity[i] !== 0) { lab.style.opacity = 0; labOpacity[i] = 0; } screenPlanets[i] = null; return; }
+      const pr = c.R * p.k;
+      const occ = hidden(p);
+      screenPlanets[i] = { x: p.x, y: p.y, pr, occ };
+      lab.style.transform = `translate(${(p.x + pr + 12).toFixed(1)}px, ${(p.y - 11).toFixed(1)}px)`;
+      const op = occ ? 0.12 : quiet(p.x + pr + 60, p.y) < 1 ? 0.25 : 1;
+      if (op !== labOpacity[i]) { lab.style.opacity = op; labOpacity[i] = op; }
+      lab.classList.toggle("hot", i === hover);
+      chapterBtns[i].classList.toggle("hot", i === hover);
+      if (i === hover && !occ) {
+        const rr = pr + 9 + Math.sin(t * 2.4) * 1.2;
+        ctx.strokeStyle = `rgba(240,196,142,${0.85 * overA})`;
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.arc(p.x, p.y, rr, 0, 6.283); ctx.stroke();
+        for (let k = 0; k < 4; k++) {
+          const a = k * Math.PI / 2 + t * 0.35;
+          ctx.beginPath(); ctx.moveTo(p.x + Math.cos(a) * (rr + 3), p.y + Math.sin(a) * (rr + 3)); ctx.lineTo(p.x + Math.cos(a) * (rr + 9), p.y + Math.sin(a) * (rr + 9)); ctx.stroke();
+        }
+      }
+    });
+  }
+
+  /* =================== render =================== */
+  let frameNo = 0;
+  function render(B, hist, clampK, bloomK, now) {
+    frameNo++;
+    gpuPoll();
+    let q = null;
+    if (tq && queries.length < 6) { q = gl.createQuery(); gl.beginQuery(tq.TIME_ELAPSED_EXT, q); }
+    const jit = [halton((frameNo % 8) + 1, 2) - 0.5, halton((frameNo % 8) + 1, 3) - 0.5];
+    CH.forEach((c, i) => { plBuf.set([...planetPos[i], c.R], i * 4); piBuf.set([c.type, c.phase * 3.1, i === hover ? 1 : 0, 0], i * 4); });
+    RW = Math.max(16, Math.min(T.scene.w, Math.round(W * scale)));
+    RH = Math.max(16, Math.min(T.scene.h, Math.round(H * scale)));
+    const lv = T.bloom.map((t, i) => [Math.max(2, RW >> (i + 1)), Math.max(2, RH >> (i + 1))]);
+
+    // 1. scene
+    let p = P.scene; gl.useProgram(p.p); into(T.scene, RW, RH);
+    gl.uniform2f(p.u("uRes"), RW, RH);
+    gl.uniform1f(p.u("uPx"), RW / W);
+    gl.uniform2f(p.u("uJit"), jit[0], jit[1]);
+    gl.uniform1f(p.u("uTime"), diskT);
+    gl.uniform3fv(p.u("uCam"), B.pos); gl.uniform3fv(p.u("uRight"), B.right); gl.uniform3fv(p.u("uUp"), B.up); gl.uniform3fv(p.u("uFwd"), B.fwd);
+    gl.uniform1f(p.u("uTan"), B.tan);
+    gl.uniform2fv(p.u("uShift"), B.shift);
+    gl.uniform4fv(p.u("uPl"), plBuf); gl.uniform4fv(p.u("uPi"), piBuf);
+    gl.uniform1f(p.u("uEnc"), ENC);
+    draw();
+
+    // 2. temporal accumulation (history is read at the same screen point, whatever size it was drawn at)
+    const cur = T.hist[hi], prev = T.hist[1 - hi], pu = histUsed[1 - hi];
+    p = P.accum; gl.useProgram(p.p); into(cur, RW, RH);
+    bind(0, T.scene); bind(1, prev);
+    gl.uniform1i(p.u("uCur"), 0); gl.uniform1i(p.u("uPrev"), 1);
+    gl.uniform2f(p.u("uTexel"), 1 / T.scene.w, 1 / T.scene.h);
+    gl.uniform4fv(p.u("uC"), region(T.scene, RW, RH));
+    gl.uniform4fv(p.u("uP"), region(prev, pu[0], pu[1]));
+    gl.uniform1f(p.u("uHist"), histValid ? hist : 0);
+    gl.uniform1f(p.u("uClamp"), clampK);
+    draw();
+    histUsed[hi] = [RW, RH];
+
+    // 3. bloom
+    p = P.down; gl.useProgram(p.p); gl.uniform1i(p.u("uSrc"), 0); gl.uniform1f(p.u("uEnc"), ENC);
+    let src = cur, sw = RW, sh = RH;
+    T.bloom.forEach((t, i) => {
+      into(t, lv[i][0], lv[i][1]); bind(0, src);
+      gl.uniform2f(p.u("uTexel"), 1 / src.w, 1 / src.h); gl.uniform4fv(p.u("uS"), region(src, sw, sh)); gl.uniform1f(p.u("uFirst"), i === 0 ? 1 : 0);
+      draw(); src = t; sw = lv[i][0]; sh = lv[i][1];
+    });
+    p = P.up; gl.useProgram(p.p); gl.uniform1i(p.u("uSrc"), 0);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+    for (let i = T.bloom.length - 2; i >= 0; i--) {
+      const s2 = T.bloom[i + 1];
+      into(T.bloom[i], lv[i][0], lv[i][1]); bind(0, s2);
+      gl.uniform2f(p.u("uTexel"), 1 / s2.w, 1 / s2.h); gl.uniform4fv(p.u("uS"), region(s2, lv[i + 1][0], lv[i + 1][1]));
+      draw();
+    }
+    gl.disable(gl.BLEND);
+
+    // 4. anamorphic streak
+    p = P.streak; gl.useProgram(p.p); gl.uniform1i(p.u("uSrc"), 0); gl.uniform1f(p.u("uEnc"), ENC);
+    const [kw, kh] = lv[2];
+    into(T.sA, kw, kh); bind(0, T.bloom[2]);
+    gl.uniform2f(p.u("uTexel"), 1 / T.bloom[2].w, 1 / T.bloom[2].h); gl.uniform4fv(p.u("uS"), region(T.bloom[2], kw, kh));
+    gl.uniform1f(p.u("uStep"), 1.5); gl.uniform1f(p.u("uFirst"), 1); draw();
+    into(T.sB, kw, kh); bind(0, T.sA);
+    gl.uniform4fv(p.u("uS"), region(T.sA, kw, kh)); gl.uniform1f(p.u("uStep"), 5.5); gl.uniform1f(p.u("uFirst"), 0); draw();
+
+    // 5. final grade to screen
+    p = P.final; gl.useProgram(p.p); into(null);
+    bind(0, cur); bind(1, T.bloom[0]); bind(2, T.sB);
+    gl.uniform1i(p.u("uScene"), 0); gl.uniform1i(p.u("uBloom"), 1); gl.uniform1i(p.u("uStreak"), 2);
+    gl.uniform4fv(p.u("uSF"), region(cur, RW, RH)); gl.uniform4fv(p.u("uBF"), region(T.bloom[0], lv[0][0], lv[0][1])); gl.uniform4fv(p.u("uKF"), region(T.sB, kw, kh));
+    gl.uniform2f(p.u("uRes"), glc.width, glc.height);
+    gl.uniform1f(p.u("uExposure"), exposure);
+    gl.uniform1f(p.u("uBloomK"), bloomK);
+    gl.uniform1f(p.u("uStreakK"), 0.06);
+    gl.uniform1f(p.u("uTime"), reduce ? 0 : now / 1000);
+    gl.uniform1f(p.u("uFade"), fade);
+    gl.uniform1f(p.u("uGrain"), 0.05);
+    gl.uniform1f(p.u("uEnc"), ENC);
+    draw();
+    if (q) { gl.endQuery(tq.TIME_ELAPSED_EXT); queries.push(q); }
+
+    hi = 1 - hi; histValid = true;
+  }
+
+  /* =================== frame =================== */
+  let last = performance.now();
+
+  /* =================== 60 fps governor ===================
+     Holds GPU time near GOAL ms (room for the compositor inside a 16.7 ms frame) by trading render
+     resolution: it calibrates fast while the picture fades in from black, then only steps when the
+     load stays off target. Without GPU timers it watches for frames slower than 60 fps instead. */
+  // Band, not a point: step down above 12 ms, step up below 8 ms. A band also keeps a laptop GPU
+  // that clocks down under light load from talking the governor into ever lower resolutions.
+  const GPU_HIGH = 12, GPU_LOW = 8;
+  let govT = last, govUp = last, govFrames = 0, govSlow = 0;
+  function govern(now, dt) {
+    govFrames++; if (dt > 0.024) govSlow++;        // a frame that really missed a 60 Hz deadline
+    if (now - govT < 200 || fixedScale > 0) return;
+    if (tq && gpuMs > 0) {
+      if (gpuMs > GPU_HIGH) scale *= Math.max(0.9, Math.sqrt(11 / gpuMs));
+      else if (gpuMs < GPU_LOW && now - govUp > 600) { scale *= 1.03; govUp = now; }
+    } else if (govFrames >= 10 && govSlow / govFrames > 0.1) scale *= 0.92;
+    scale = clamp(scale, 0.4, SCALE_MAX);
+    govT = now; govFrames = 0; govSlow = 0;
+  }
+
+  /* =================== perf HUD (press P, or open with ?perf) =================== */
+  const perfEl = $("#perf");
+  const ftLog = [];
+  let perfT = last, perfFrames = 0;
+  if (/[?&]perf\b/.test(location.search)) document.body.classList.add("perf");
+  addEventListener("keydown", (e) => { if (e.key === "p" || e.key === "P") document.body.classList.toggle("perf"); });
+  function perfHud(now, dt) {
+    ftLog.push(dt * 1000); if (ftLog.length > 240) ftLog.shift();
+    perfFrames++;
+    if (now - perfT < 500 || !document.body.classList.contains("perf")) { if (now - perfT >= 500) { perfT = now; perfFrames = 0; } return; }
+    const fps = perfFrames * 1000 / (now - perfT);
+    const sorted = [...ftLog].sort((a, b) => a - b);
+    const p95 = sorted[Math.floor(sorted.length * 0.95)] || 0;
+    const g = [...gpuLog].sort((a, b) => a - b);
+    perfEl.textContent =
+      `fps        ${fps.toFixed(0)}\n` +
+      `frame p95  ${p95.toFixed(1)} ms\n` +
+      `gpu        ${tq ? (g.length ? `${gpuMs.toFixed(1)} ms (p95 ${g[Math.floor(g.length * 0.95)].toFixed(1)})` : "…") : "no timer"}\n` +
+      `cpu (js)   ${jsMs.toFixed(1)} ms (overlay ${ovMs.toFixed(1)})\n` +
+      `render     ${RW}×${RH} (${Math.round(scale * 100)}%)\n` +
+      `output     ${glc.width}×${glc.height}`;
+    perfT = now; perfFrames = 0;
+  }
+  const hudEl = $("#hud"), hudC = $(".bar.bot .hud-c");
+  const setText = (el, s) => { if (el.textContent !== s) el.textContent = s; };
+  let hudT = 0;
+  const fmt = (s) => { s = Math.floor(s); return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((x) => String(x).padStart(2, "0")).join(":"); };
+
+  let jsMs = 0, ovMs = 0;
+  function frame(now) {
+    const js0 = performance.now();
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    const tSec = now / 1000;
+    ts += (tsTarget - ts) * (1 - Math.exp(-dt * 2.2));
+    simT += dt * ts;
+    diskT += dt * (reduce ? 0.3 : 1);
+    CH.forEach((c, i) => (planetPos[i] = orbitPoint(c.orbit, c.phase + simT * omega(c.orbit))));
+    spring(par.x, reduce ? 0 : ptr[0], 1.1, dt); spring(par.y, reduce ? 0 : ptr[1], 1.1, dt);
+
+    // orbit springs run all the time so the return flight lands on a moving target smoothly
+    if (mode === "orbit" && !down && !reduce) orbitT.yaw += dt * 0.011;
+    spring(orb.yaw, orbitT.yaw, 0.55, dt); spring(orb.pitch, orbitT.pitch, 0.55, dt); spring(orb.dist, orbitT.dist, 0.8, dt);
+
+    let hist = 0.82, clampK = 1, bloomK = 0.2, expT = 1;
+    if (mode === "intro") {
+      const e = easeFlight(clamp((now - introStart) / INTRO));
+      cam = orbitCam(lerp(introFrom.yaw, orb.yaw.x, e), lerp(introFrom.pitch, orb.pitch.x, e), lerp(introFrom.dist, orb.dist.x, e));
+      cam.shift = [cam.shift[0] * smoother(e), cam.shift[1] * smoother(e)];
+      fade = clamp((now - introStart) / 3200);
+      hist = 0.7;
+      if (now - introStart > INTRO) endIntro(false);
+    } else {
+      fade = Math.min(1, fade + dt * 0.7);
+      if (mode === "fly" && flight) {
+        const raw = clamp((now - flight.t0) / flight.dur), e = easeFlight(raw);
+        const to = flight.to();
+        cam = camLerp(flight.from, to, e, flight.lift);
+        if (!reduce) {
+          // bank into the turn, widen the lens at speed, and a little hull shake
+          const e2 = easeFlight(clamp(raw + 0.01));
+          const a = cyl(flight.from.pos), b = cyl(to.pos);
+          const rate = wrap(b[1] - a[1]) * (e2 - e) / (0.01 * flight.dur / 1000);
+          cam.roll += clamp(-rate * 0.05, -0.07, 0.07);
+          cam.fov += Math.sin(Math.PI * e) * 0.05;
+          const sh = Math.sin(Math.PI * raw) * 0.0022;
+          cam.look = add(cam.look, [Math.sin(tSec * 13.1) * sh, Math.sin(tSec * 10.7 + 1) * sh, Math.sin(tSec * 8.3 + 2) * sh]);
+        }
+        hist = 0.6; clampK = 0.5; expT = 0.95;
+        if (raw >= 1) { const f = flight; flight = null; cam = f.to(); f.onEnd && f.onEnd(); }
+      } else if (mode === "landed") {
+        cam = landingCam(current);
+        hist = 0.85; expT = 0.92;
+      } else {
+        cam = orbitCam();
+      }
+    }
+    exposure += (expT - exposure) * (1 - Math.exp(-dt * 1.5));
+    if (prevPos) camSpeed = lerp(camSpeed, clamp(len(sub(cam.pos, prevPos)) / Math.max(dt, 1e-3) / 18), 0.1);
+    prevPos = cam.pos;
+
+    const B = basis(cam);
+    overA += ((mode === "orbit" || (mode === "intro" && now - introStart > INTRO * 0.72) ? 1 : 0) - overA) * (1 - Math.exp(-dt * (mode === "orbit" ? 2.2 : 6)));
+
+    render(B, hist, clampK, bloomK, now);
+    const ov0 = performance.now();
+    drawOverlay(B, tSec);
+    ovMs += (performance.now() - ov0 - ovMs) * 0.1;
+
+    const r = len(B.pos), rate = Math.sqrt(Math.max(0, 1 - 1 / r));
+    const mt = fmt((now - t0) / 1000);
+    if (mode === "orbit" && now - hudT > 250) { hudT = now; setText(hudEl, `T+ ${mt} · observer ${r.toFixed(1)} Rs · clock ${rate.toFixed(3)}×`); }
+    if (mode === "landed") setText(hudC, `Mission time T+ ${mt}`);
+    Sound.update(camSpeed, mode === "landed", current >= 0 ? Math.sqrt(1 - 1 / CH[current].orbit) : 1);
+
+    govern(now, dt);
+    jsMs += (performance.now() - js0 - jsMs) * 0.1;
+    perfHud(now, dt);
+    raf = requestAnimationFrame(frame);
+  }
+
+  /* =================== go =================== */
+  resize();
+  setMode("intro");
+  setBars(2.39);
+  cam = orbitCam(introFrom.yaw, introFrom.pitch, introFrom.dist);
+  if (!playIntro) {
+    endIntro(true);
+    fade = 0;
+    const i = byId(location.hash.slice(1));
+    if (i >= 0) setTimeout(() => land(i, false), 300);
+  } else {
+    const show = (sel, ms) => setTimeout(() => mode === "intro" && $(sel).classList.add("show"), ms);
+    show("#intro .k", 1200); show("#intro .t", 2700); show("#intro .s", 3800);
+    setTimeout(() => mode === "intro" && $$("#intro > *").forEach((e) => e.classList.remove("show")), 7000);
+    setTimeout(() => $("#fade").classList.add("off"), 60);
+  }
+  raf = requestAnimationFrame(frame);
+
+  return () => {
+    life.abort();
+    cancelAnimationFrame(raf);
+    seq = NaN;                // pending title cards and panels never fire
+    mode = "stopped";
+    Sound.stop();
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+  };
+}
