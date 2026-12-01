@@ -156,11 +156,9 @@ export function startGalaxy(): () => void {
   const freeT = (t) => { if (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fb); } };
   let T = null, histValid = false, hi = 0;
   const histUsed = [[1, 1], [1, 1]];
-  // Targets are allocated once at the largest render size; each frame draws into a sub-rectangle
-  // of them, so the resolution can follow the GPU load every few frames without a single hitch.
-  function allocTargets() {
+  function allocTargets(sw: number, sh: number) {
+    if (T?.scene.w === sw && T.scene.h === sh) return;
     if (T) { freeT(T.scene); T.hist.forEach(freeT); T.bloom.forEach(freeT); freeT(T.sA); freeT(T.sB); }
-    const sw = Math.max(16, Math.round(W * SCALE_MAX)), sh = Math.max(16, Math.round(H * SCALE_MAX));
     T = { scene: target(sw, sh), hist: [target(sw, sh), target(sw, sh)], bloom: [] };
     let w = sw, h = sh;
     for (let i = 0; i < 6; i++) { w = Math.max(2, w >> 1); h = Math.max(2, h >> 1); T.bloom.push(target(w, h)); }
@@ -185,48 +183,89 @@ export function startGalaxy(): () => void {
   gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, skyTex.tex);
   gl.useProgram(P.scene.p); gl.uniform1i(P.scene.u("uDiskTex"), 3); gl.uniform1i(P.scene.u("uSkyTex"), 4);
 
-  // GPU timing (where the browser allows it) drives the resolution governor
+  // Time the offscreen work and final pass separately: they follow different resolutions.
   const tq = /[?&]notimer\b/.test(location.search) ? null : gl.getExtension("EXT_disjoint_timer_query_webgl2");   // ?notimer tests the fallback
-  const queries = [];
-  let gpuMs = 0;
+  const queries: { offscreen: WebGLQuery; final: WebGLQuery }[] = [];
+  let gpuMs = 0, finalMs = 0;
   const gpuLog = [];
+  function resetGpuTiming() {
+    for (const q of queries) {
+      gl.deleteQuery(q.offscreen);
+      gl.deleteQuery(q.final);
+    }
+    queries.length = 0;
+    gpuMs = finalMs = 0;
+    gpuLog.length = 0;
+  }
   function gpuPoll() {
-    if (!tq) return;
-    const disjoint = gl.getParameter(tq.GPU_DISJOINT_EXT);
-    while (queries.length && gl.getQueryParameter(queries[0], gl.QUERY_RESULT_AVAILABLE)) {
-      const q = queries.shift();
-      if (!disjoint) { const ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6; gpuMs = gpuMs ? gpuMs + (ms - gpuMs) * 0.3 : ms; gpuLog.push(ms); if (gpuLog.length > 120) gpuLog.shift(); }
-      gl.deleteQuery(q);
+    if (!tq || !queries.length) return;
+    if (gl.getParameter(tq.GPU_DISJOINT_EXT)) { resetGpuTiming(); return; }
+    while (queries.length && gl.getQueryParameter(queries[0].final, gl.QUERY_RESULT_AVAILABLE) &&
+           gl.getQueryParameter(queries[0].offscreen, gl.QUERY_RESULT_AVAILABLE)) {
+      const { offscreen, final } = queries.shift();
+      const finalTime = gl.getQueryParameter(final, gl.QUERY_RESULT) / 1e6;
+      const totalTime = gl.getQueryParameter(offscreen, gl.QUERY_RESULT) / 1e6 + finalTime;
+      gpuMs = gpuMs ? lerp(gpuMs, totalTime, 0.3) : totalTime;
+      finalMs = finalMs ? lerp(finalMs, finalTime, 0.3) : finalTime;
+      gpuLog.push(totalTime);
+      if (gpuLog.length > 120) gpuLog.shift();
+      gl.deleteQuery(offscreen);
+      gl.deleteQuery(final);
     }
   }
   const plBuf = new Float32Array(28), piBuf = new Float32Array(28);
 
   /* =================== sizing =================== */
   const ov = $("#ov"), ctx = ov.getContext("2d");
-  let W = innerWidth, H = innerHeight, DPR = 1;
-  // Output is drawn at device pixels (up to 2x, within ~6 MP); the scene may render up to that too
-  // (within ~4.2 MP) when the GPU has room, so a retina screen is not stuck at half resolution.
+  let W = Math.max(1, innerWidth), H = Math.max(1, innerHeight), DPR = Math.min(devicePixelRatio || 1, 2);
+  const MAX_OUTPUT_PIXELS = 6e6, MAX_SCENE_PIXELS = 4.2e6;
+  const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE);
   const outPin = parseFloat(new URLSearchParams(location.search).get("out"));   // ?out=1.5 pins it (testing)
-  let outCap = 2;   // lowered a notch when the compositor, not the GPU, is what misses frames
-  const outScale = () => outPin > 0 ? outPin : Math.min(devicePixelRatio || 1, outCap, Math.sqrt(6e6 / (innerWidth * innerHeight)));
-  const SCALE_MAX = clamp(Math.min(outScale(), Math.sqrt(4.2e6 / (innerWidth * innerHeight))), 0.5, 2);
+  let outCap = 2;
+  const outputLimit = () => Math.min(Math.sqrt(MAX_OUTPUT_PIXELS / (W * H)), maxTextureSize / W, maxTextureSize / H);
+  const outScale = () => Math.min(outPin > 0 ? outPin : Math.min(DPR, outCap), outputLimit());
+  const sceneLimit = () => Math.min(2, outScale(), Math.sqrt(MAX_SCENE_PIXELS / (W * H)));
   const fixedScale = parseFloat(new URLSearchParams(location.search).get("scale"));   // ?scale=0.6 pins it (testing)
-  let scale = fixedScale > 0 ? Math.min(fixedScale, SCALE_MAX) : clamp(Math.sqrt(0.8e6 / (innerWidth * innerHeight)), 0.4, SCALE_MAX);
+  let scale = fixedScale > 0 ? Math.min(fixedScale, sceneLimit()) : clamp(Math.sqrt(0.8e6 / (W * H)), 0.4, sceneLimit());
+  let allocatedScale = 0, shrinkSince = 0, resizePending = false;
   let RW = 1, RH = 1;
   let heroBox = null;
   const measureHero = () => { heroBox = $("#hero").getBoundingClientRect(); };
-  // the two canvases follow the output scale; the overlay never draws finer than the scene shows
-  function setOutput() {
-    const cd = outScale(), od = Math.min(DPR, Math.max(cd, 1));
-    glc.width = Math.round(W * cd); glc.height = Math.round(H * cd);
-    ov.width = Math.round(W * od); ov.height = Math.round(H * od);
-    ctx.setTransform(od, 0, 0, od, 0, 0);
+
+  // Small scale adjustments draw into the existing targets. Release the larger tier only after
+  // a sustained drop, so the governor can hover around a tier boundary without reallocating.
+  function sizeTargets(now: number, resized = false) {
+    const wanted = fixedScale > 0 ? scale : Math.min(sceneLimit(), Math.ceil(scale * 4) / 4);
+    if (wanted < allocatedScale) shrinkSince ||= now;
+    else shrinkSince = 0;
+    if (resized || wanted > allocatedScale || (shrinkSince && now - shrinkSince >= 3000)) {
+      allocTargets(Math.max(16, Math.floor(W * wanted)), Math.max(16, Math.floor(H * wanted)));
+      allocatedScale = wanted;
+      shrinkSince = 0;
+    }
   }
-  function resize() {
-    W = innerWidth; H = innerHeight; DPR = Math.min(devicePixelRatio || 1, 2);
-    scale = Math.min(scale, SCALE_MAX);
+
+  function setOutput() {
+    const cd = outScale(), od = Math.min(DPR, cd);
+    const w = Math.max(1, Math.floor(W * cd)), h = Math.max(1, Math.floor(H * cd));
+    if (glc.width !== w || glc.height !== h) {
+      glc.width = w; glc.height = h;
+      resetGpuTiming();
+    }
+    const ow = Math.max(1, Math.floor(W * od)), oh = Math.max(1, Math.floor(H * od));
+    if (ov.width !== ow) ov.width = ow;
+    if (ov.height !== oh) ov.height = oh;
+    ctx.setTransform(ow / W, 0, 0, oh / H, 0, 0);
+    scale = Math.min(fixedScale > 0 ? fixedScale : scale, sceneLimit());
+  }
+  function resize(now: number) {
+    resizePending = false;
+    const width = Math.max(1, innerWidth), height = Math.max(1, innerHeight);
+    const resized = !T || width !== W || height !== H;
+    W = width; H = height; DPR = Math.min(devicePixelRatio || 1, 2);
+    if (resized) histValid = false;
     setOutput();
-    allocTargets();
+    sizeTargets(now, resized);
     applyBars();
     measureHero();
   }
@@ -620,7 +659,7 @@ export function startGalaxy(): () => void {
   }, { signal: life.signal });
   $("#skip").addEventListener("click", () => endIntro(false));
   addEventListener("popstate", () => { const i = byId(location.hash.slice(1)); if (i >= 0) land(i, false); else leave(false); });
-  addEventListener("resize", resize);
+  addEventListener("resize", () => { resizePending = true; });
 
   /* =================== overlay: orbits, skill sprays, labels =================== */
   const ORBITS = [...CH.map((c) => c.orbit), 34.0, 37.4];
@@ -724,14 +763,23 @@ export function startGalaxy(): () => void {
   let frameNo = 0, prevB = null;
   function render(B, hist, clampK, bloomK, now) {
     frameNo++;
-    gpuPoll();
-    let q = null;
-    if (tq && queries.length < 6) { q = gl.createQuery(); gl.beginQuery(tq.TIME_ELAPSED_EXT, q); }
     const jit = [halton((frameNo % 16) + 1, 2) - 0.5, halton((frameNo % 16) + 1, 3) - 0.5];
     CH.forEach((c, i) => { plBuf.set([...planetPos[i], c.R], i * 4); piBuf.set([c.type, c.phase * 3.1, i === hover ? 1 : 0, 0], i * 4); });
-    RW = Math.max(16, Math.min(T.scene.w, Math.round(W * scale)));
-    RH = Math.max(16, Math.min(T.scene.h, Math.round(H * scale)));
+    RW = Math.max(16, Math.min(T.scene.w, Math.floor(W * scale)));
+    RH = Math.max(16, Math.min(T.scene.h, Math.floor(H * scale)));
     const lv = T.bloom.map((t, i) => [Math.max(2, RW >> (i + 1)), Math.max(2, RH >> (i + 1))]);
+
+    let q: (typeof queries)[number] | null = null;
+    if (tq && frameNo % 3 === 0 && queries.length < 4) {
+      const offscreen = gl.createQuery(), final = gl.createQuery();
+      if (offscreen && final) {
+        q = { offscreen, final };
+        gl.beginQuery(tq.TIME_ELAPSED_EXT, offscreen);
+      } else {
+        gl.deleteQuery(offscreen);
+        gl.deleteQuery(final);
+      }
+    }
 
     // 1. scene
     let p = P.scene; gl.useProgram(p.p); into(T.scene, RW, RH);
@@ -748,7 +796,7 @@ export function startGalaxy(): () => void {
     draw();
 
     // 2. temporal accumulation (history is read at the same screen point, whatever size it was drawn at)
-    const cur = T.hist[hi], prev = T.hist[1 - hi], pu = histUsed[1 - hi];
+    const cur = T.hist[hi], prev = T.hist[1 - hi], pu = histValid ? histUsed[1 - hi] : [RW, RH];
     p = P.accum; gl.useProgram(p.p); into(cur, RW, RH);
     bind(0, T.scene); bind(1, prev);
     gl.uniform1i(p.u("uCur"), 0); gl.uniform1i(p.u("uPrev"), 1);
@@ -793,6 +841,10 @@ export function startGalaxy(): () => void {
     gl.uniform4fv(p.u("uS"), region(T.sA, kw, kh)); gl.uniform1f(p.u("uStep"), 5.5); gl.uniform1f(p.u("uFirst"), 0); draw();
 
     // 5. final grade to screen
+    if (q) {
+      gl.endQuery(tq.TIME_ELAPSED_EXT);
+      gl.beginQuery(tq.TIME_ELAPSED_EXT, q.final);
+    }
     p = P.final; gl.useProgram(p.p); into(null);
     bind(0, cur); bind(1, T.bloom[0]); bind(2, T.sB);
     gl.uniform1i(p.u("uScene"), 0); gl.uniform1i(p.u("uBloom"), 1); gl.uniform1i(p.u("uStreak"), 2);
@@ -816,52 +868,53 @@ export function startGalaxy(): () => void {
   /* =================== frame =================== */
   let last = performance.now();
 
-  /* =================== 60 fps governor ===================
-     Holds GPU time near GOAL ms (room for the compositor inside a 16.7 ms frame) by trading render
-     resolution: it calibrates fast while the picture fades in from black, then only steps when the
-     load stays off target. Without GPU timers it watches for frames slower than 60 fps instead. */
-  // Band, not a point: step down above 12 ms, step up below 8 ms. A band also keeps a laptop GPU
-  // that clocks down under light load from talking the governor into ever lower resolutions.
-  const GPU_HIGH = 12, GPU_LOW = 8;
-  let govT = last, govUp = last, govFrames = 0, govSlow = 0, govCeil = SCALE_MAX, govCeilT = 0;
-  let outT = last, outFrames = 0, outSlow = 0, outBad = 0, outClean = 0, outUpT = 0, outHoldT = 0;
-  function govern(now, dt) {
-    govFrames++; if (dt > 0.0205) govSlow++;       // a frame that missed a 60 Hz deadline
-    // Frames that keep missing while the GPU has room (or the scene is already small) mean the
-    // compositor is the bottleneck: drop the output resolution a notch. A stray hitch must not
-    // blur the page for good, so it takes two bad windows in a row, and after 20 s of clean frames
-    // it tries the sharper output again (held off for a minute if that try failed).
-    outFrames++; if (dt > 0.0205) outSlow++;
-    if (now - outT > 2500) {
-      const rate = outSlow / Math.max(outFrames, 1);
-      const gpuFine = tq ? gpuMs > 0 && gpuMs < GPU_HIGH : scale <= 0.5;
-      outBad = rate > 0.15 && gpuFine ? outBad + 1 : 0;
-      outClean = rate < 0.02 ? outClean + 1 : 0;
-      const full = Math.min(devicePixelRatio || 1, 2, Math.sqrt(6e6 / (innerWidth * innerHeight)));
-      if (now - t0 > 4000 && !(outPin > 0)) {
-        if (outBad >= 2 && outScale() > 1) {
-          if (now - outUpT < 8000) outHoldT = now;          // the last step up did not hold
-          outCap = Math.max(1, outScale() - 0.5); outBad = 0; setOutput();
-        } else if (outClean >= 8 && outScale() < full && now - outHoldT > 60000) {
-          outCap = Math.min(2, outScale() + 0.5); outClean = 0; outUpT = now; setOutput();
-        }
-      }
+  /* =================== 60 fps governor =================== */
+  const GPU_HIGH = 12, GPU_LOW = 8, FRAME_LATE = 20.5;
+  let govT = last, govUp = last, govFrames = 0, govSlow = 0, govCeil = Infinity, govCeilT = 0;
+  let outT = last, outFrames = 0, outSlow = 0, outBad = 0, outClean = 0, outUpT = -Infinity, outHoldT = -Infinity;
+  function govern(now: number, elapsedMs: number) {
+    govFrames++; outFrames++;
+    if (elapsedMs > FRAME_LATE) { govSlow++; outSlow++; }
+
+    // Lower output first when the final pass consumes a substantial share of an over-budget
+    // frame. Cadence also catches compositor pressure that GPU timer queries cannot see.
+    const outputScale = outScale();
+    const canLowerOutput = !(outPin > 0) && outputScale > 1;
+    const finalBound = canLowerOutput && gpuMs > GPU_HIGH && finalMs >= 3 && finalMs >= gpuMs / 3;
+    if (now - outT >= 1000) {
+      const rate = outSlow / outFrames;
+      const gpuFine = gpuMs > 0 ? gpuMs < GPU_HIGH : scale <= 0.5;
+      outBad = finalBound || (rate > 0.15 && gpuFine) ? outBad + 1 : 0;
+      outClean = rate < 0.02 && gpuMs < GPU_LOW ? outClean + 1 : 0;
       outT = now; outFrames = 0; outSlow = 0;
+      const previousCap = outCap;
+      if (outBad >= 2 && canLowerOutput) {
+        if (now - outUpT < 8000) outHoldT = now;
+        outCap = Math.max(1, Math.ceil(outputScale * 2) / 2 - 0.5);
+        outBad = 0;
+      } else if (!(outPin > 0) && outClean >= 20 && outputScale < Math.min(DPR, outputLimit()) && now - outHoldT > 60000) {
+        outCap = Math.min(2, outCap + 0.5);
+        outClean = 0; outUpT = now;
+      }
+      if (outCap !== previousCap) {
+        setOutput();
+        govT = now; govFrames = 0; govSlow = 0;
+        return;
+      }
     }
     if (fixedScale > 0) return;
-    if (tq && gpuMs > 0) {
+    if (gpuMs > 0) {
       if (now - govT < 200) return;
-      if (gpuMs > GPU_HIGH) scale *= Math.max(0.9, Math.sqrt(11 / gpuMs));
+      if (gpuMs > GPU_HIGH && !finalBound) scale *= Math.max(0.9, Math.sqrt(11 / gpuMs));
       else if (gpuMs < GPU_LOW && now - govUp > 400) { scale *= Math.min(1.12, Math.sqrt(10 / gpuMs)); govUp = now; }
     } else {
-      // No GPU timer (Safari, some Macs): watch missed frames over a second. Back off when they
-      // appear and remember that size as a ceiling for a while; otherwise creep up toward full size.
+      // A slow device still needs to back off when it renders fewer than 20 frames in this window.
       if (now - govT < 1000) return;
-      if (govFrames >= 20 && govSlow / govFrames > 0.08) { scale *= 0.88; govCeil = scale; govCeilT = now; }
+      if (govSlow / govFrames > 0.08) { scale *= 0.88; govCeil = scale; govCeilT = now; }
       else if (govSlow === 0 && now - govUp > 2000 && scale < govCeil * 0.995) { scale = Math.min(govCeil, scale * 1.05); govUp = now; }
-      if (now - govCeilT > 20000) govCeil = SCALE_MAX;
+      if (now - govCeilT > 20000) govCeil = Infinity;
     }
-    scale = clamp(scale, 0.4, Math.min(SCALE_MAX, outScale()));
+    scale = clamp(scale, 0.4, sceneLimit());
     govT = now; govFrames = 0; govSlow = 0;
   }
 
@@ -871,8 +924,8 @@ export function startGalaxy(): () => void {
   let perfT = last, perfFrames = 0;
   if (/[?&]perf\b/.test(location.search)) document.body.classList.add("perf");
   addEventListener("keydown", (e) => { if (e.key === "p" || e.key === "P") document.body.classList.toggle("perf"); });
-  function perfHud(now, dt) {
-    ftLog.push(dt * 1000); if (ftLog.length > 240) ftLog.shift();
+  function perfHud(now: number, elapsedMs: number) {
+    ftLog.push(elapsedMs); if (ftLog.length > 240) ftLog.shift();
     perfFrames++;
     if (now - perfT < 500 || !document.body.classList.contains("perf")) { if (now - perfT >= 500) { perfT = now; perfFrames = 0; } return; }
     const fps = perfFrames * 1000 / (now - perfT);
@@ -882,7 +935,7 @@ export function startGalaxy(): () => void {
     perfEl.textContent =
       `fps        ${fps.toFixed(0)}\n` +
       `frame p95  ${p95.toFixed(1)} ms\n` +
-      `gpu        ${tq ? (g.length ? `${gpuMs.toFixed(1)} ms (p95 ${g[Math.floor(g.length * 0.95)].toFixed(1)})` : "…") : "no timer"}\n` +
+      `gpu        ${tq ? (g.length ? `${gpuMs.toFixed(1)} ms (final ${finalMs.toFixed(1)}, p95 ${g[Math.floor(g.length * 0.95)].toFixed(1)})` : "…") : "no timer"}\n` +
       `cpu (js)   ${jsMs.toFixed(1)} ms (overlay ${ovMs.toFixed(1)})\n` +
       `render     ${RW}×${RH} (${Math.round(scale * 100)}%)\n` +
       `output     ${glc.width}×${glc.height}`;
@@ -896,7 +949,12 @@ export function startGalaxy(): () => void {
   let jsMs = 0, ovMs = 0;
   function frame(now) {
     const js0 = performance.now();
-    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    const elapsedMs = Math.max(0, now - last); last = now;
+    const dt = Math.min(0.05, elapsedMs / 1000);
+    if (resizePending) resize(now);
+    gpuPoll();
+    govern(now, elapsedMs);
+    sizeTargets(now);
     const tSec = now / 1000;
     ts += (tsTarget - ts) * (1 - Math.exp(-dt * 2.2));
     simT += dt * ts;
@@ -959,14 +1017,19 @@ export function startGalaxy(): () => void {
     if (mode === "landed") setText(hudC, `Mission time T+ ${mt}`);
     Sound.update(camSpeed, mode === "landed", current >= 0 ? Math.sqrt(1 - 1 / CH[current].orbit) : 1);
 
-    govern(now, dt);
     jsMs += (performance.now() - js0 - jsMs) * 0.1;
-    perfHud(now, dt);
+    perfHud(now, elapsedMs);
     raf = requestAnimationFrame(frame);
   }
 
   /* =================== go =================== */
-  resize();
+  document.addEventListener("visibilitychange", () => {
+    last = govT = outT = perfT = performance.now();
+    govFrames = govSlow = outFrames = outSlow = outBad = outClean = perfFrames = shrinkSince = 0;
+    ftLog.length = 0;
+    resetGpuTiming();
+  }, { signal: life.signal });
+  resize(last);
   setMode("intro");
   setBars(2.39);
   cam = orbitCam(introFrom.yaw, introFrom.pitch, introFrom.dist);
