@@ -97,7 +97,7 @@ const arena = "https://nttung245.github.io/agent-arena/";
 export const playground = {
   title: "Worlds for AI agents",
   intro:
-    "Worlds I built for Agent Arena, an open-source playground where LLM agents live on a 3D map and chat. Each one is a single map file on a CC0 model kit I adapted, with its own light, props, and named places the agents can talk about. Both run live above: drag to look around.",
+    "Worlds I built for Agent Arena, an open-source playground where LLM agents live on a 3D map and chat. Each one is a single map file on a CC0 model kit I adapted, with its own light, props, and named places the agents can talk about.",
   project: { label: "Agent Arena", href: "https://github.com/nttung245/agent-arena" },
   craft:
     "Baked glow maps into the models so jack-o'-lanterns and the greenhouse light up at night, and gave each kit one shared scale so modular pieces keep their true proportions.",
@@ -179,3 +179,23 @@ export const contact = {
   title: "Let's talk.",
   note: "Seeking software or AI engineering roles where I can ship production-ready features.",
 };
+
+// The galaxy's own lines: the opening copy, the Profile chapter and its photo.
+export const galaxy = {
+  lede: "Software engineering and applied AI: reliable services, API integrations, and workflows automated with LLMs.",
+  profile:
+    "Applied AI Engineer in Ho Chi Minh City. I build services that stay up, wire APIs together, and hand the repetitive parts of a workflow to LLMs.",
+  photo: new URL("../../my_picture/profile.webp", import.meta.url).href,
+  photoAlt: "Tung Nguyen from behind, facing the sea at dusk",
+  photoCaption: "Ho Chi Minh City · dusk",
+  skillsNote: "tools — the same ones drifting round the outer orbits.",
+};
+
+export const toolCount = skillGroups.reduce((n, g) => n + g.items.length, 0);
+
+// The three numbers under the name.
+export const heroStats = [
+  { value: String(headlineStat.value), unit: "%", label: "of daily orders automated at Hilab" },
+  { value: String(experiences.length), unit: "", label: "AI teams since 2024" },
+  { value: String(toolCount), unit: "", label: "tools in orbit" },
+];

@@ -1,73 +1,73 @@
-# A Day in Type
+# A Star System
 
-Tung Nguyen's portfolio, told as one day in the language of iOS: swiping from the first Poster to the last moves the day from dawn to night, as the Weather app's sky changes with the hour.
+Tung Nguyen's portfolio as a star system around a black hole, laid out like the openrouter.ai homepage and shot like Interstellar: seven Planets on tilted orbits, the skills drifting around them, and a camera that flies down to whichever Planet the visitor picks (ADR 0008).
 
 ## Language
 
-**Poster**:
-One part of the portfolio, holding one Topic: a Hero and, while it is open, a Detail.
-_Avoid_: section, page, slide
+**Galaxy**:
+The whole view: the black hole and its Disk at the centre, the Orbits, the Planets and the skill Sprays.
+_Avoid_: universe, scene, background
 
-**Hero**:
-A Poster's one designed screen: the face of its Card in the Switcher, and the top of the Poster once it opens.
-_Avoid_: header, banner, cover
+**Black hole**:
+The centre of the Galaxy, ray-traced so light bends round it. It is also the only sun: every Planet is lit from it.
+_Avoid_: logo, Gargantua
 
-**Detail**:
-The modules below a Hero, built only while its Poster is open.
-_Avoid_: body, content, article
+**Disk**:
+The accretion disk around the Black hole: hot white at the inner edge and rust at the outer, flowing faster near the middle.
+_Avoid_: ring, halo
 
-**Card**:
-A Poster in the Switcher: its Hero, scaled down. Opening a Card springs its Hero to the full screen and builds the Detail below it.
-_Avoid_: tab, thumbnail, preview
-
-**Switcher**:
-The default view: the seven Cards in one row that the visitor swipes along, the focused one in the middle with its neighbours at the edges, as in the iOS app switcher.
-_Avoid_: carousel, overview, home
-
-**Motif**:
-The one motion idea a Hero is built around, such as the name being written out or the Activity ring closing.
-_Avoid_: effect, trick, animation
-
-**Time slot**:
-One of the seven moments of the day that a Poster stands for, in order: Dawn, Sunrise, Midday, Afternoon, Sunset, Dusk, Twilight. Time slots set the Sky and the Day clock but are never named on screen; visitors see only the Topic.
-_Avoid_: mood, theme, chapter
-
-**Midday**:
-The Time slot at the peak of the day, between Sunrise and Afternoon.
-_Avoid_: middle day, noon
-
-**Sky**:
-The soft gradient of a Time slot, with its sun and moon glows, in the style of the iOS Weather app. Every Sky has the same shape, so two Skies blend into each other mid-swipe.
-_Avoid_: theme, background colour
-
-**Ambient light**:
-The Sky behind the Switcher, which follows the visitor through the day and blends between two Skies mid-swipe.
-_Avoid_: backdrop, wallpaper
-
-**Ink**:
-The text colour: white, on every Sky.
-_Avoid_: foreground
-
-**Hand**:
-The handwritten face (Caveat) for each Hero's display line, such as the name, the roles and "Let's talk.". Everything else is set in San Francisco.
-_Avoid_: script font, cursive, display font
-
-**Accent**:
-The single highlight colour: sunlight yellow, the same on every Sky.
-_Avoid_: brand colour, primary
-
-**Frame**:
-The Liquid Glass controls that float over the Switcher and an open Poster: the name (or the close button), the Day clock, the Poster count and the Timeline. It is the site's navigation.
-_Avoid_: navbar, header
-
-**Day clock**:
-The time of day shown in the Frame, which advances from Dawn to Twilight as the visitor swipes along the Switcher.
-_Avoid_: timer, local time
+**Chapter**:
+One part of the portfolio, holding one Topic and numbered in Roman numerals (I to VII). It reads on the left of the shot once its Planet is reached.
+_Avoid_: section, page, Poster
 
 **Topic**:
-The resume-style name for what a Poster holds (Profile, Objective, Experience, Playground, Skills, Education, Contact), shown in the Timeline and above the Hero's title.
+The resume-style name of a Chapter: Profile, Objective, Experience, Playground, Skills, Education, Contact. It is the only name a Chapter or Planet ever shows, and its id is the address (`#experience`).
 _Avoid_: section name, title
 
-**Timeline**:
-The row of seven Topics in the Frame, one per Time slot; choosing one brings its Card to the middle of the Switcher, or swaps to its Poster when one is open.
-_Avoid_: nav links, menu
+**Planet**:
+A Chapter's world on its Orbit, each with its own surface: a dusty blue home world for Profile, an amber giant, a water world, a rust world, an ice world, a violet giant, and a desert world for Contact.
+_Avoid_: node, sphere, card
+
+**Orbit**:
+A Planet's tilted ellipse around the Black hole. Its radius, in Schwarzschild radii, sets the clock rate the HUD shows on landing.
+_Avoid_: ring, track
+
+**Spray**:
+A skill drawn as in OpenRouter: a small dark disc with its monogram and a burst of dots, drifting on the outer Orbits.
+_Avoid_: node, star, bubble
+
+**Orbit view**:
+The default view: the Galaxy from afar, with the name and three numbers on the left, labels beside the Planets and the Chapter bar at the bottom.
+_Avoid_: home, overview, Switcher
+
+**Landing**:
+The camera's flight from wherever it is to just above a Planet's surface, with the Black hole rising over the horizon. Letterbox bars close during it, and the Title card plays near its end.
+_Avoid_: zoom, transition, open
+
+**Title card**:
+The Chapter's number and Topic, set large in the lower third as the Landing ends, as a film names a place.
+_Avoid_: heading, banner
+
+**Letterbox**:
+The black bars that close to 2.39:1 while the camera travels and stay, a little wider open, while a Chapter reads. They carry the HUD.
+_Avoid_: bars, frame
+
+**HUD**:
+The mono read-outs: mission time, the observer's distance and clock rate in the Orbit view, and a Chapter's Orbit and time dilation in the Letterbox.
+_Avoid_: status bar, debug
+
+**Intro**:
+The cold open, played once per session: the camera pulls back from the edge of the Disk while the name comes up.
+_Avoid_: splash, loader
+
+**Ink**:
+The text colour: warm white.
+_Avoid_: foreground
+
+**Accent**:
+The single highlight colour: amber, the colour of the Disk.
+_Avoid_: brand colour, primary
+
+**Governor**:
+The part of the engine that holds the frame time by changing the render resolution as the GPU load changes.
+_Avoid_: auto-quality, throttle
