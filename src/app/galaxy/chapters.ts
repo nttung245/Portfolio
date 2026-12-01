@@ -44,12 +44,11 @@ export const CHAPTERS: Chapter[] = [
   {
     id: "profile", num: "I", topic: "Profile", orbit: 11.6, R: 0.56, type: 0, phase: 0.9,
     body: () => `
-      <figure class="still"><img src="${galaxy.photo}" alt="${esc(galaxy.photoAlt)}" /><figcaption class="mono">${esc(galaxy.photoCaption)}</figcaption></figure>
+      <figure class="still"><img src="${galaxy.photo}" alt="${esc(galaxy.photoAlt)}" /></figure>
       <p class="lede">${esc(galaxy.profile)}</p>
       <dl class="facts" style="margin-top:24px">
         ${experiences.map((e, i) => `<div><dt class="mono">${i === 0 ? "Now" : "Also"}</dt><dd>${esc(`${e.role}, ${e.company}`)}</dd></div>`).join("")}
         <div><dt class="mono">Based in</dt><dd>${esc(profile.location)}</dd></div>
-        <div><dt class="mono">Coordinates</dt><dd class="tab">${esc(profile.coordinates)}</dd></div>
       </dl>
       <div class="links">${out(profile.github, "GitHub")}${out(profile.linkedin, "LinkedIn")}<button class="pill solid" data-go="contact">Contact</button></div>`,
   },
