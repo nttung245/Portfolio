@@ -41,7 +41,6 @@ export function startGalaxy(): () => void {
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const len = (a) => Math.hypot(a[0], a[1], a[2]);
   const norm = (a) => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
-  const vlerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
   const lerp = (a, b, t) => a + (b - a) * t;
   const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
   const smoother = (t) => t * t * t * (t * (t * 6 - 15) + 10);
@@ -57,17 +56,6 @@ export function startGalaxy(): () => void {
     return s.x;
   }
   const S = (x) => ({ x, v: 0 });
-  function bezier(x1, y1, x2, y2) {
-    const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx, cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
-    const sx = (t) => ((ax * t + bx) * t + cx) * t, sy = (t) => ((ay * t + by) * t + cy) * t, dx = (t) => (3 * ax * t + 2 * bx) * t + cx;
-    return (x) => {
-      if (x <= 0) return 0; if (x >= 1) return 1;
-      let t = x;
-      for (let i = 0; i < 8; i++) { const e = sx(t) - x, d = dx(t); if (Math.abs(e) < 1e-6 || !d) break; t = clamp(t - e / d); }
-      return sy(t);
-    };
-  }
-  const easeFlight = bezier(0.6, 0.0, 0.12, 1.0);   // a slow lift-off and a long glide in
 
   /* =================== the system =================== */
   const TILT = 0.24, ROLLP = 0.07;
@@ -477,14 +465,43 @@ export function startGalaxy(): () => void {
     return { pos, look: add(pos, fwd), up: nH, shift: [0, 0], fov, roll: c.shot.bank * Math.PI / 180 + drift * 0.004 * Math.sin(t * 0.19) };
   }
   const cyl = (p) => [Math.hypot(p[0], p[2]), Math.atan2(p[2], p[0]), p[1]];
-  const wrap = (a) => ((a + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-  function camLerp(A, B, e, lift) {
-    const a = cyl(A.pos), b = cyl(B.pos), dth = wrap(b[1] - a[1]);
-    const r = lerp(a[0], b[0], e), th = a[1] + dth * e, y = lerp(a[2], b[2], e) + Math.sin(Math.PI * e) * lift;
-    const pos = [r * Math.cos(th), y, r * Math.sin(th)];
-    const eL = smoother(clamp(e * 1.1));
-    const fwd = norm(vlerp(norm(sub(A.look, A.pos)), norm(sub(B.look, B.pos)), eL));
-    return { pos, look: add(pos, fwd), up: norm(vlerp(A.up, B.up, e)), shift: [lerp(A.shift[0], B.shift[0], e), lerp(A.shift[1], B.shift[1], e)], fov: lerp(A.fov, B.fov, e), roll: lerp(A.roll, B.roll, e) };
+  const wrap = (angle) => Math.atan2(Math.sin(angle), Math.cos(angle));
+  function flightAim(camera, orbitAngle) {
+    const view = basis(camera);
+    const [horizontal, heading, vertical] = cyl(view.fwd);
+    return {
+      heading: wrap(heading - orbitAngle),
+      pitch: Math.atan2(vertical, horizontal),
+      bank: Math.atan2(-view.right[1], view.up[1]),
+    };
+  }
+  function flightCamera(flight, to, e) {
+    const { from, fromOrbit, fromAim, initialTurn, initialHeading, lift } = flight;
+    const [startRadius, startAngle, startHeight] = fromOrbit;
+    const [endRadius, endAngle, endHeight] = cyl(to.pos);
+    // Keep the arc chosen at departure even if the destination moves across the half-turn.
+    const turn = initialTurn + wrap(endAngle - startAngle - initialTurn);
+    const angle = startAngle + turn * e;
+    const radius = lerp(startRadius, endRadius, e);
+    const arc = Math.sin(Math.PI * e);
+    // Gain clearance near the surface while keeping the same height at mid-flight.
+    const height = lerp(startHeight, endHeight, e) + lift * arc / (0.35 + 0.65 * arc);
+    const pos = [radius * Math.cos(angle), height, radius * Math.sin(angle)];
+
+    // Ease heading, pitch and bank together in the orbit's frame of reference.
+    const toAim = flightAim(to, endAngle);
+    const headingTurn = initialHeading + wrap(toAim.heading - fromAim.heading - initialHeading);
+    const heading = angle + fromAim.heading + headingTurn * e;
+    const pitch = lerp(fromAim.pitch, toAim.pitch, e);
+    const fwd = [Math.cos(pitch) * Math.cos(heading), Math.sin(pitch), Math.cos(pitch) * Math.sin(heading)];
+    return {
+      pos,
+      look: add(pos, fwd),
+      up: [0, 1, 0],
+      shift: [lerp(from.shift[0], to.shift[0], e), lerp(from.shift[1], to.shift[1], e)],
+      fov: lerp(from.fov, to.fov, e),
+      roll: fromAim.bank + wrap(toAim.bank - fromAim.bank) * e,
+    };
   }
   function basis(c) {
     const fwd = norm(sub(c.look, c.pos));
@@ -534,6 +551,8 @@ export function startGalaxy(): () => void {
   const chapterBtns = $$("#chapters button");
   const orbitUi = [...document.querySelectorAll<HTMLElement>(".orbit-ui")];
   const landingControls = document.querySelector<HTMLElement>(".bar.bot")!;
+  const panel = document.querySelector<HTMLElement>("#panel")!;
+  const card = $("#card");
 
   function setMode(m) {
     mode = m;
@@ -545,9 +564,18 @@ export function startGalaxy(): () => void {
     applyBars();
   }
   function fly(to, dur, lift, onEnd) {
-    flight = { from: cam, to, t0: performance.now(), dur: reduce ? 1 : dur, lift, onEnd };
+    const fromOrbit = cyl(cam.pos);
+    const target = to(), targetAngle = cyl(target.pos)[1];
+    const fromAim = flightAim(cam, fromOrbit[1]);
+    const initialTurn = wrap(targetAngle - fromOrbit[1]);
+    const initialHeading = wrap(flightAim(target, targetAngle).heading - fromAim.heading);
+    flight = { from: cam, fromOrbit, fromAim, to, t0: performance.now(), dur, lift, initialTurn, initialHeading, onEnd };
     setMode("fly");
-    if (!reduce && Sound.on) Sound.whoosh(dur / 1000, wrap(cyl(to().pos)[1] - cyl(cam.pos)[1]) / Math.PI);
+    if (!reduce && Sound.on) Sound.whoosh(dur / 1000, initialTurn / Math.PI);
+  }
+  function setReading(reading: boolean) {
+    panel.inert = !reading;
+    document.body.classList.toggle("reading", reading);
   }
   const flightDur = (A, B, base) => { const a = cyl(A.pos), b = cyl(B.pos); return clamp(base + 1100 * Math.abs(wrap(b[1] - a[1])) / Math.PI + 22 * Math.abs(a[0] - b[0]), base, base + 1800); };
 
@@ -558,33 +586,33 @@ export function startGalaxy(): () => void {
     current = i; hover = -1; tsTarget = 0;
     document.body.style.setProperty("--chapter-light", CH[i].shot.accent);
     const s = ++seq;
-    document.body.classList.remove("reading");
-    $("#card").classList.remove("show");
+    setReading(false);
+    card.classList.remove("show");
     setBars(2.39);
     const to = () => landingCam(i);
     const dur = flightDur(cam, to(), fromPlanet ? 2800 : 3300);
     fly(to, dur, fromPlanet ? 3.2 : 2.6, () => {
+      card.classList.remove("show");
       setMode("landed");
       setBars(2.1);
-      if (reduce) openPanel(i);
-      else {
-        after(s, 650, () => $("#card").classList.remove("show"));
-        after(s, 1050, () => openPanel(i));
-      }
+      openPanel(i);
     });
-    if (!reduce) after(s, dur * 0.52, () => {
-      $("#card .k").textContent = `Chapter ${CH[i].num}`;
-      $("#card .t").textContent = CH[i].topic;
-      $("#card").classList.add("show");
-    });
+    if (!reduce) {
+      after(s, dur * 0.34, () => {
+        $(".k", card).textContent = `Chapter ${CH[i].num}`;
+        $(".t", card).textContent = CH[i].topic;
+        card.classList.add("show");
+      });
+      after(s, dur - 550, () => card.classList.remove("show"));
+    }
     if (push) history.pushState({ i }, "", "#" + CH[i].id);
   }
 
   function leave(push = true) {
     if (mode === "orbit" || mode === "intro") return;
     const s = ++seq;
-    document.body.classList.remove("reading");
-    $("#card").classList.remove("show");
+    setReading(false);
+    card.classList.remove("show");
     current = -1; tsTarget = 1;
     const dur = flightDur(cam, orbitCam(), 3000);
     fly(() => orbitCam(), dur, 1.8, () => setMode("orbit"));
@@ -597,31 +625,29 @@ export function startGalaxy(): () => void {
   const panels = [];
   function buildPanels() {
     if (panels.length) return;
-    const p = $("#panel");
     CH.forEach((c, i) => {
       const sec = document.createElement("section");
       sec.className = "chap"; sec.hidden = true;
       sec.innerHTML = `<p class="p-kicker mono">Chapter ${c.num} · ${c.orbit.toFixed(1)} R<sub>s</sub></p><h2 class="p-title display">${c.topic}</h2>` + c.body() +
         `<nav class="p-next">${i > 0 ? `<button data-to="${i - 1}"><small class="mono">Previous</small>← ${CH[i - 1].topic}</button>` : "<span></span>"}${i < CH.length - 1 ? `<button data-to="${i + 1}"><small class="mono">Next planet</small>${CH[i + 1].topic} →</button>` : `<button data-home><small class="mono">Mission end</small>Return to orbit →</button>`}</nav>`;
-      [...sec.children].forEach((el, k) => el.style.setProperty("--i", k));
       sec.querySelectorAll("img").forEach((im) => { im.decoding = "async"; if (im.decode) im.decode().catch(() => {}); });
-      p.appendChild(sec);
+      panel.appendChild(sec);
       panels[i] = sec;
     });
   }
   (window.requestIdleCallback || ((f) => setTimeout(f, 300)))(buildPanels, { timeout: 2500 });
 
   function openPanel(i) {
-    const c = CH[i], p = $("#panel");
+    const c = CH[i];
     buildPanels();
     panels.forEach((sec, k) => (sec.hidden = k !== i));
-    p.scrollTop = 0;
+    panel.scrollTop = 0;
     const rate = Math.sqrt(1 - 1 / c.orbit);
     $(".bar.bot [data-prev]").textContent = i > 0 ? `← ${CH[i - 1].topic}` : "";
     $(".bar.bot [data-next]").textContent = i < CH.length - 1 ? `${CH[i + 1].topic} →` : "";
     $(".bar.top .hud-l").innerHTML = `Chapter ${c.num} &nbsp;·&nbsp; <b>${c.topic}</b>`;
     $(".bar.top .hud-r").innerHTML = `<span>Orbit ${c.orbit.toFixed(1)} R<sub>s</sub></span><span>Clock ${rate.toFixed(3)}×</span><span>1 h here = ${(1 / rate).toFixed(2)} h far away</span>`;
-    requestAnimationFrame(() => document.body.classList.add("reading"));
+    setReading(true);
   }
 
   function after(s, ms, fn) { setTimeout(() => { if (s === seq) fn(); }, ms); }
@@ -1039,25 +1065,18 @@ export function startGalaxy(): () => void {
       }
     } else {
       if (mode === "fly" && flight) {
-        const raw = clamp((now - flight.t0) / flight.dur), e = easeFlight(raw);
+        const raw = reduce ? 1 : clamp((now - flight.t0) / flight.dur);
         const to = flight.to();
-        cam = camLerp(flight.from, to, e, flight.lift);
-        if (!reduce) {
-          // Track the destination during the approach, then follow its horizon into the landing.
-          if (current >= 0) {
-            const forward = norm(sub(cam.look, cam.pos));
-            const destination = norm(sub(planetPos[current], cam.pos));
-            const tracking = 0.85 * ramp(0.03, 0.34, e) * (1 - ramp(0.66, 0.98, e));
-            cam.look = add(cam.pos, norm(vlerp(forward, destination, tracking)));
-          }
-          const e2 = easeFlight(clamp(raw + 0.01));
-          const a = cyl(flight.from.pos), b = cyl(to.pos);
-          const rate = wrap(b[1] - a[1]) * (e2 - e) / (0.01 * flight.dur / 1000);
-          cam.roll += clamp(-rate * 0.05, -0.07, 0.07);
-          cam.fov += Math.sin(Math.PI * e) * 0.10;
+        if (raw < 1) {
+          cam = flightCamera(flight, to, smoother(raw));
+        } else {
+          cam = to;
+          const { onEnd } = flight;
+          flight = null;
+          if (reduce) histValid = false;
+          onEnd();
         }
         hist = 0.78; clampK = 0.85; expT = 0.95;
-        if (raw >= 1) { const f = flight; flight = null; cam = f.to(); f.onEnd && f.onEnd(); }
       } else if (mode === "landed") {
         cam = landingCam(current);
         hist = 0.9; expT = 0.92;
@@ -1097,6 +1116,7 @@ export function startGalaxy(): () => void {
   }, { signal: life.signal });
   resize(last);
   cam = orbitCam();
+  setReading(false);
   setMode(playIntro ? "intro" : "orbit");
   setBars(playIntro ? 2.39 : 0);
   $("#fade").classList.add("off");
