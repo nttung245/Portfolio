@@ -66,10 +66,6 @@ export function Galaxy() {
       </div>
 
       <div id="card" aria-hidden="true"><p className="k mono" /><p className="t display" /></div>
-      <div id="intro" aria-hidden="true">
-        <p className="t display">{profile.name}</p>
-        <p className="s mono">{profile.role}</p>
-      </div>
       <button id="skip" className="mono" type="button" hidden>Skip intro <span aria-hidden="true">→</span></button>
       <div id="fade" />
       <div id="nogl"><p>This page needs WebGL 2.</p></div>

@@ -10,9 +10,11 @@ import * as GLSL from "./shaders";
 const SOURCES: Record<string, string> = {
   "fs-scene": GLSL.SCENE, "fs-accum": GLSL.ACCUM, "fs-down": GLSL.DOWN, "fs-up": GLSL.UP,
   "fs-streak": GLSL.STREAK, "fs-final": GLSL.FINAL, "fs-bake-disk": GLSL.BAKE_DISK, "fs-bake-sky": GLSL.BAKE_SKY,
+  "fs-bake-stellar": GLSL.BAKE_STELLAR,
+  "fs-bake-world": GLSL.BAKE_WORLD,
 };
 const INTRO_DURATION = 6.8; // seconds, including the camera's return to Orbit view
-const COLLAPSE_START = 2.72;
+const COLLAPSE_START = 2.72; // shock breakout, after the contraction
 const ORBIT_LIGHT = [0, 0, -1, 1]; // no photosphere or ejecta, full disk and sky
 
 export function startGalaxy(): () => void {
@@ -28,6 +30,8 @@ export function startGalaxy(): () => void {
 
   const CH = CHAPTERS;
   const byId = (key) => chapterIndex(key);
+  const initialChapter = byId(location.hash.slice(1));
+  const playIntro = !reduce && initialChapter < 0 && session.get("ix-intro") !== "1";
 
   /* =================== small vector kit =================== */
   const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -107,7 +111,7 @@ export function startGalaxy(): () => void {
     g2.strokeStyle = "rgba(242,239,233,0.15)"; g2.lineWidth = 0.7; g2.stroke(lines);
     g2.fillStyle = "rgba(242,239,233,0.8)"; g2.fill(hiDots);
     g2.fillStyle = "rgba(242,239,233,0.48)"; g2.fill(loDots);
-    NODES.push({ name, group: g.name, mono: mono[name] || name.slice(0, 2), w, r: rings[Math.floor(rnd() * rings.length)] + (rnd() - 0.5) * 0.8, th: rnd() * Math.PI * 2, y: (rnd() - 0.5) * 1.2, spin: (rnd() - 0.5) * 0.05, rot: rnd() * 6.28, sprite, ext, tw: rnd() * 6.28, ring: heavy.has(name) && rnd() < 0.5 });
+    NODES.push({ name, group: g.name, mono: mono[name] || name.slice(0, 2), w, r: rings[Math.floor(rnd() * rings.length)] + (rnd() - 0.5) * 0.8, th: rnd() * Math.PI * 2, y: (rnd() - 0.5) * 1.2, spin: (rnd() - 0.5) * 0.05, rot: rnd() * 6.28, sprite, ext });
   }));
 
   /* =================== WebGL 2 pipeline =================== */
@@ -144,7 +148,7 @@ export function startGalaxy(): () => void {
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 
   function target(w, h) {
-    gl.activeTexture(gl.TEXTURE0);   // never disturb the baked textures parked on units 3 and 4
+    gl.activeTexture(gl.TEXTURE0);   // keep the material textures bound on units 3–6
     const tex = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.texImage2D(gl.TEXTURE_2D, 0, IFMT, w, h, 0, gl.RGBA, TYPE, null);
@@ -183,9 +187,15 @@ export function startGalaxy(): () => void {
     return t;
   }
   const diskTex = bake("fs-bake-disk", 1024, 512), skyTex = bake("fs-bake-sky", 1024, 512);
+  const stellarTex = playIntro ? bake("fs-bake-stellar", 768, 384) : null;
+  const worldTex = bake("fs-bake-world", 1024, 512);
   gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, diskTex.tex);
   gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, skyTex.tex);
+  gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, stellarTex?.tex ?? skyTex.tex);
+  gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, worldTex.tex);
   gl.useProgram(P.scene.p); gl.uniform1i(P.scene.u("uDiskTex"), 3); gl.uniform1i(P.scene.u("uSkyTex"), 4);
+  gl.uniform1i(P.scene.u("uStellarTex"), 5);
+  gl.uniform1i(P.scene.u("uWorldTex"), 6);
 
   // Time the offscreen work and final pass separately: they follow different resolutions.
   const tq = /[?&]notimer\b/.test(location.search) ? null : gl.getExtension("EXT_disjoint_timer_query_webgl2");   // ?notimer tests the fallback
@@ -288,14 +298,14 @@ export function startGalaxy(): () => void {
       if (document.body.classList.contains("landed")) h = Math.max(h, 46);
     }
     $$(".bar").forEach((b) => (b.style.height = h + "px"));
-    // only the four elements that sit against the bars read --bar, so only they restyle
-    ["#panel", "#card", "#intro", "#skip"].forEach((sel) => $(sel)?.style.setProperty("--bar", h + "px"));
+    // only the elements that sit against the bars read --bar, so only they restyle
+    ["#panel", "#card", "#skip"].forEach((sel) => $(sel)?.style.setProperty("--bar", h + "px"));
   }
   const setBars = (r) => { barRatio = r; applyBars(); };
 
   /* =================== sound (synthesized, opt-in) =================== */
   const Sound = (() => {
-    let ac = null, master, rumble, rumbleF, slots = [], chordI = 0, nextChord = 0, tickNext = 0, on = false;
+    let ac = null, master, rumble, rumbleF, flightNoise, slots = [], chordI = 0, nextChord = 0, tickNext = 0, on = false;
     const chords = [
       [110.0, 164.81, 246.94, 261.63, 329.63],   // A minor, added ninth
       [87.31, 130.81, 164.81, 220.0, 261.63],    // F major seventh
@@ -336,6 +346,7 @@ export function startGalaxy(): () => void {
       });
       // deep space rumble that rises with camera speed
       const ns = ac.createBufferSource(); ns.buffer = noiseBuf(4, true); ns.loop = true;
+      flightNoise = noiseBuf(2.0, false);
       rumbleF = ac.createBiquadFilter(); rumbleF.type = "lowpass"; rumbleF.frequency.value = 95;
       rumble = ac.createGain(); rumble.gain.value = 0.16;
       ns.connect(rumbleF); rumbleF.connect(rumble); rumble.connect(dry); ns.start();
@@ -359,14 +370,18 @@ export function startGalaxy(): () => void {
       const g = ac.createGain(); g.gain.setValueAtTime(0.0, t); g.gain.linearRampToValueAtTime(0.35, t + 0.002); g.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
       b.connect(hp); hp.connect(g); g.connect(master); b.start(t); b.stop(t + 0.06);
     }
-    function whoosh(sec) {
+    function whoosh(sec, turn) {
       if (!ac || !on) return;
       const t = ac.currentTime;
-      const b = ac.createBufferSource(); b.buffer = noiseBuf(sec + 0.5, false);
+      const b = ac.createBufferSource(); b.buffer = flightNoise; b.loop = true;
       const bp = ac.createBiquadFilter(); bp.type = "bandpass"; bp.Q.value = 0.7;
       bp.frequency.setValueAtTime(160, t); bp.frequency.exponentialRampToValueAtTime(900, t + sec * 0.5); bp.frequency.exponentialRampToValueAtTime(140, t + sec);
       const g = ac.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.09, t + sec * 0.5); g.gain.exponentialRampToValueAtTime(0.0001, t + sec);
-      b.connect(bp); bp.connect(g); g.connect(master); b.start(t); b.stop(t + sec + 0.4);
+      const pan = ac.createStereoPanner();
+      pan.pan.setValueAtTime(-turn * 0.55, t);
+      pan.pan.linearRampToValueAtTime(turn * 0.70, t + sec * 0.52);
+      pan.pan.linearRampToValueAtTime(0, t + sec);
+      b.connect(bp); bp.connect(g); g.connect(pan); pan.connect(master); b.start(t); b.stop(t + sec + 0.4);
     }
     function update(speed, landed, rate) {
       if (!ac || !on) return;
@@ -392,7 +407,7 @@ export function startGalaxy(): () => void {
   }
 
   /* =================== cameras =================== */
-  const FOV_ORBIT = 36 * Math.PI / 180, FOV_LAND = 46 * Math.PI / 180;
+  const FOV_ORBIT = 36 * Math.PI / 180;
   const orbitT = { yaw: 0.42, pitch: 0.2, dist: 44 };                         // targets (input + drift)
   const orb = { yaw: S(0.42), pitch: S(0.2), dist: S(44) };                    // smoothed
   const par = { x: S(0), y: S(0) };                                            // pointer parallax
@@ -407,30 +422,47 @@ export function startGalaxy(): () => void {
   function orbitCam(y = orb.yaw.x, p = orb.pitch.x, d = orb.dist.x, t = performance.now() / 1000) {
     const f = float(t);
     y += f.y + par.x.x * 0.035; p += f.p - par.y.x * 0.02; d += f.d;
-    const shift = narrow() ? [0, 0.34] : [0.16 * (W / H), 0.05];
-    return { pos: [d * Math.cos(p) * Math.sin(y), d * Math.sin(p), d * Math.cos(p) * Math.cos(y)], look: [0, 0, 0], up: [0, 1, 0], shift, fov: FOV_ORBIT, roll: f.r };
+    const shift = narrow() ? [0.02, 0.46] : [0.34 * (W / H), 0.10];
+    const fov = FOV_ORBIT + 0.55 * clamp(1 - W / H);
+    return { pos: [d * Math.cos(p) * Math.sin(y), d * Math.sin(p), d * Math.cos(p) * Math.cos(y)], look: [0, 0, 0], up: [0, 1, 0], shift, fov, roll: f.r };
   }
   function introCamera(elapsed, now) {
-    const approach = ramp(0, 2.75, elapsed);
-    const retreat = ramp(3.15, INTRO_DURATION, elapsed);
-    const nearest = Math.max(14, (10.5 * H) / W);
+    const approach = ramp(0, COLLAPSE_START - 0.36, elapsed);
+    const retreat = ramp(COLLAPSE_START + 0.09, INTRO_DURATION, elapsed);
+    const nearest = Math.max(18, (13 * H) / W);
     const distance = nearest * Math.pow(230 / nearest, 1 - approach);
-    const yaw = lerp(-0.46, -0.28, approach);
+    const yaw = lerp(-0.60, -0.20, approach);
     const pitch = lerp(0.08, 0.17, approach);
+    // Pull wide while the ejecta are still outrunning the camera, then settle into orbit.
+    const blastWide = ramp(COLLAPSE_START + 0.08, 4.32, elapsed) * (1 - retreat);
     const view = orbitCam(lerp(yaw, orb.yaw.x, retreat), lerp(pitch, orb.pitch.x, retreat),
-      lerp(distance, orb.dist.x, retreat), now / 1000);
-    view.shift = view.shift.map((axis) => axis * retreat);
+      lerp(distance, orb.dist.x, retreat) + blastWide * Math.max(19, 17 * H / W), now / 1000);
+    const framing = Math.min(1, W / H);
+    view.fov = lerp(FOV_ORBIT, view.fov, retreat);
+    view.shift[0] = lerp(lerp(-0.22, 0.16, approach) * framing, view.shift[0], retreat);
+    view.shift[1] = lerp(0.06, view.shift[1], retreat);
     return view;
   }
   // On the planet: just above its surface, the disk rising over the limb.
   function landingCam(i) {
     const c = CH[i], Pp = planetPos[i], R = c.R;
     const r = len(Pp), h = mul(Pp, -1 / r);
-    const e2 = norm(sub([0, 1, 0], mul(h, h[1])));
-    const Tn = Math.tan(FOV_LAND / 2);
-    const alt = 0.13 * R;
+    const north = norm(sub([0, 1, 0], mul(h, h[1])));
+    const e2 = rot(north, h, (c.shot.bearing ?? 0) * Math.PI / 180);
+    const portraitLens = c.shot.flyby ? 0 : 34 * clamp(1 - W / H);
+    const fov = (c.shot.lens + portraitLens) * Math.PI / 180;
+    const Tn = Math.tan(fov / 2);
+    if (c.shot.flyby) {
+      const t = reduce ? 0 : performance.now() / 1000;
+      const side = norm(cross(h, e2));
+      const observer = norm(add(add(mul(h, 0.57), mul(e2, 0.43)), mul(side, 0.76 + 0.045 * Math.sin(t * 0.12))));
+      const distance = R * (1 + c.shot.altitude) * Math.max(1, 0.93 * H / W);
+      const shift = narrow() ? [0, 0.39] : [0.38 * W / H, c.shot.horizon];
+      return { pos: add(Pp, mul(observer, distance)), look: Pp, up: e2, shift, fov, roll: c.shot.bank * Math.PI / 180 };
+    }
+    const alt = c.shot.altitude * R;
     const rhoA = Math.asin(R / (R + alt));
-    const yh = narrow() ? 0.5 : 0.2, yl = narrow() ? -0.05 : -0.46;
+    const yh = narrow() ? 0.51 : 0.26, yl = c.shot.horizon + (narrow() ? 0.14 : 0);
     const gap = Math.atan(yh * Tn) - Math.atan(yl * Tn);
     const beta = Math.max(0.03, Math.PI / 2 - rhoA - gap);
     const nH = norm(add(mul(e2, Math.cos(beta)), mul(h, -Math.sin(beta))));
@@ -438,10 +470,11 @@ export function startGalaxy(): () => void {
     const drift = reduce ? 0 : 1;
     const pos = add(Pp, mul(nH, R + alt + drift * Math.sin(t * 0.31) * 0.005 * R));
     let fwd = norm(mul(pos, -1));
-    fwd = rot(fwd, nH, (narrow() ? 0 : Math.atan(0.4 * (W / H) * Tn)) + drift * (Math.sin(t * 0.17) * 0.006 + 0.003 * Math.sin(t * 0.41)) - par.x.x * 0.022);
+    const heading = (c.shot.heading ?? 0) * Math.PI / 180 + (narrow() ? 0 : Math.atan(0.4 * (W / H) * Tn));
+    fwd = rot(fwd, nH, heading + drift * (Math.sin(t * 0.17) * 0.006 + 0.003 * Math.sin(t * 0.41)) - par.x.x * 0.022);
     const right = norm(cross(fwd, nH));
     fwd = rot(fwd, right, -Math.atan(yh * Tn) + drift * Math.sin(t * 0.23 + 1) * 0.003 - par.y.x * 0.014);
-    return { pos, look: add(pos, fwd), up: nH, shift: [0, 0], fov: FOV_LAND, roll: -0.035 + drift * 0.004 * Math.sin(t * 0.19) };
+    return { pos, look: add(pos, fwd), up: nH, shift: [0, 0], fov, roll: c.shot.bank * Math.PI / 180 + drift * 0.004 * Math.sin(t * 0.19) };
   }
   const cyl = (p) => [Math.hypot(p[0], p[2]), Math.atan2(p[2], p[0]), p[1]];
   const wrap = (a) => ((a + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
@@ -476,9 +509,6 @@ export function startGalaxy(): () => void {
   const planetPos = CH.map((c) => orbitPoint(c.orbit, c.phase));
   const t0 = performance.now();
   let introStart: number | undefined;
-  const initialChapter = byId(location.hash.slice(1));
-  const playIntro = !reduce && initialChapter < 0 && session.get("ix-intro") !== "1";
-  const introTitle = $("#intro");
   const skipIntro = $("#skip") as HTMLButtonElement;
 
   const labels = CH.map((c, i) => {
@@ -517,7 +547,7 @@ export function startGalaxy(): () => void {
   function fly(to, dur, lift, onEnd) {
     flight = { from: cam, to, t0: performance.now(), dur: reduce ? 1 : dur, lift, onEnd };
     setMode("fly");
-    Sound.whoosh(dur / 1000);
+    if (!reduce && Sound.on) Sound.whoosh(dur / 1000, wrap(cyl(to().pos)[1] - cyl(cam.pos)[1]) / Math.PI);
   }
   const flightDur = (A, B, base) => { const a = cyl(A.pos), b = cyl(B.pos); return clamp(base + 1100 * Math.abs(wrap(b[1] - a[1])) / Math.PI + 22 * Math.abs(a[0] - b[0]), base, base + 1800); };
 
@@ -526,19 +556,23 @@ export function startGalaxy(): () => void {
     if (mode === "intro") endIntro();
     const fromPlanet = mode === "landed" || (mode === "fly" && current >= 0);
     current = i; hover = -1; tsTarget = 0;
+    document.body.style.setProperty("--chapter-light", CH[i].shot.accent);
     const s = ++seq;
     document.body.classList.remove("reading");
     $("#card").classList.remove("show");
     setBars(2.39);
     const to = () => landingCam(i);
     const dur = flightDur(cam, to(), fromPlanet ? 2800 : 3300);
-    fly(to, dur, fromPlanet ? 2.4 : 1.6, () => {
+    fly(to, dur, fromPlanet ? 3.2 : 2.6, () => {
       setMode("landed");
       setBars(2.1);
-      after(s, 1100, () => $("#card").classList.remove("show"));
-      after(s, 1450, () => openPanel(i));
+      if (reduce) openPanel(i);
+      else {
+        after(s, 650, () => $("#card").classList.remove("show"));
+        after(s, 1050, () => openPanel(i));
+      }
     });
-    after(s, reduce ? 0 : dur * 0.6, () => {
+    if (!reduce) after(s, dur * 0.52, () => {
       $("#card .k").textContent = `Chapter ${CH[i].num}`;
       $("#card .t").textContent = CH[i].topic;
       $("#card").classList.add("show");
@@ -594,8 +628,10 @@ export function startGalaxy(): () => void {
 
   function endIntro(now = performance.now()) {
     if (mode !== "intro") return;
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, skyTex.tex);
+    gl.deleteTexture(stellarTex?.tex ?? null);
     session.set("ix-intro", "1");
-    introTitle.classList.remove("show");
     cam = orbitCam(orb.yaw.x, orb.pitch.x, orb.dist.x, now / 1000);
     histValid = false;
     barRatio = 0;
@@ -714,7 +750,7 @@ export function startGalaxy(): () => void {
         if (pen) { const path = behind ? back : front; path.moveTo(px, py); path.lineTo(X, Y); }
         px = X; py = Y; pen = true;
       }
-      const base = oi < CH.length ? 0.14 : 0.075;
+      const base = oi < CH.length ? 0.085 : 0.04;
       ctx.strokeStyle = hot ? `rgba(240,196,142,${0.55 * overA})` : `rgba(242,239,233,${base * overA})`;
       ctx.stroke(front);
       ctx.strokeStyle = hot ? `rgba(240,196,142,${0.28 * overA})` : `rgba(242,239,233,${base * 0.42 * overA})`;
@@ -731,26 +767,20 @@ export function startGalaxy(): () => void {
       const hot = i === hoverNode;
       const a = overA * clamp(1.25 - p.z / 70, 0.35, 1) * quiet(p.x, p.y);
       if (a < 0.01) return;
-      const sc = s * (hot ? 1.15 : 1), tw = 0.85 + 0.15 * Math.sin(t * 0.9 + n.tw), e = n.ext * sc;
+      const sc = s * (hot ? 0.9 : 0.42), e = n.ext * sc;
       ctx.save();
       ctx.translate(p.x, p.y);
-      ctx.rotate(n.rot + t * n.spin);
-      ctx.globalAlpha = Math.min(1, a * tw * (hot ? 1.5 : 1));
+      ctx.rotate(n.rot + simT * n.spin);
+      ctx.globalAlpha = a * (hot ? 0.95 : 0.52);
       ctx.drawImage(n.sprite, -e, -e, e * 2, e * 2);
       ctx.restore();
-      const R = 11 * s;
-      ctx.fillStyle = `rgba(8,8,10,${0.92 * a})`;
-      ctx.strokeStyle = hot ? `rgba(240,196,142,${0.9 * overA})` : `rgba(242,239,233,${0.2 * a})`;
-      ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.arc(p.x, p.y, R, 0, 6.283); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = `rgba(242,239,233,${(hot ? 1 : 0.8) * a})`;
-      ctx.font = `500 ${Math.max(7, 8.2 * s)}px "IBM Plex Mono", ui-monospace, monospace`;
-      ctx.textAlign = "center"; ctx.textBaseline = "middle";
-      ctx.fillText(n.mono, p.x, p.y + 0.5);
-      if (n.ring) {
-        const pulse = 0.5 + 0.5 * Math.sin(t * 0.8 + i);
-        ctx.strokeStyle = `rgba(240,196,142,${(0.22 + 0.3 * pulse) * a})`;
-        ctx.beginPath(); ctx.arc(p.x + 22 * s, p.y - 14 * s, 9 * s, 0, 6.283); ctx.stroke();
+      ctx.fillStyle = hot ? "rgb(255,220,169)" : `rgba(207,223,231,${0.75 * a})`;
+      ctx.beginPath(); ctx.arc(p.x, p.y, s * (hot ? 2.7 : 1.7), 0, Math.PI * 2); ctx.fill();
+      if (hot || (n.w === 1 && a > 0.54 && !narrow())) {
+        ctx.fillStyle = `rgba(240,222,199,${hot ? 1 : a * 0.70})`;
+        ctx.font = '500 9px "IBM Plex Mono", ui-monospace, monospace';
+        ctx.textAlign = "left"; ctx.textBaseline = "middle";
+        ctx.fillText(n.mono, p.x + 6, p.y - 6);
       }
     });
 
@@ -878,7 +908,7 @@ export function startGalaxy(): () => void {
     gl.uniform1f(p.u("uStreakK"), 0.06);
     gl.uniform1f(p.u("uTime"), reduce ? 0 : now / 1000);
     gl.uniform1f(p.u("uFade"), fade);
-    gl.uniform1f(p.u("uGrain"), 0.035);
+    gl.uniform1f(p.u("uGrain"), 0.022);
     gl.uniform1f(p.u("uEnc"), ENC);
     draw();
     if (q) { gl.endQuery(tq.TIME_ELAPSED_EXT); queries.push(q); }
@@ -995,15 +1025,17 @@ export function startGalaxy(): () => void {
         endIntro(now);
       } else {
         cam = introCamera(elapsed, now);
-        const collapse = ramp(COLLAPSE_START, 3.72, elapsed);
-        const ejecta = (elapsed - COLLAPSE_START) / 3.6;
-        const disk = ramp(3.38, 4.65, elapsed);
-        stellarLight = [lerp(3.3, 2.7, collapse), 1 - collapse, ejecta, disk];
+        const compression = ramp(COLLAPSE_START - 0.56, COLLAPSE_START, elapsed);
+        const ejecta = (elapsed - COLLAPSE_START) / 3.85;
+        const breakout = ramp(-0.012, 0.026, ejecta) * (1 - ramp(0.026, 0.14, ejecta));
+        const light = (1 - 0.65 * compression + 4.0 * breakout) * (1 - ramp(0.04, 0.23, ejecta));
+        const disk = ramp(3.74, 5.36, elapsed);
+        stellarLight = [lerp(3.3, 1.72, compression), light, ejecta, disk];
         fade = ramp(0, 0.65, elapsed);
         hist = 0.25; // the expanding gas lies at a different depth every frame
-        bloomK = lerp(0.13, 0.2, disk);
+        expT = 1 - 0.24 * ramp(1.25, 2.9, elapsed) * (1 - ramp(3.55, 5.25, elapsed));
+        bloomK = lerp(0.13, 0.2, disk) + 0.16 * breakout;
         if (elapsed >= INTRO_DURATION - 1.3 && barRatio) setBars(0);
-        introTitle.classList.toggle("show", elapsed >= 4.95 && elapsed < 6.35);
       }
     } else {
       if (mode === "fly" && flight) {
@@ -1011,14 +1043,18 @@ export function startGalaxy(): () => void {
         const to = flight.to();
         cam = camLerp(flight.from, to, e, flight.lift);
         if (!reduce) {
-          // bank into the turn, widen the lens at speed, and a little hull shake
+          // Track the destination during the approach, then follow its horizon into the landing.
+          if (current >= 0) {
+            const forward = norm(sub(cam.look, cam.pos));
+            const destination = norm(sub(planetPos[current], cam.pos));
+            const tracking = 0.85 * ramp(0.03, 0.34, e) * (1 - ramp(0.66, 0.98, e));
+            cam.look = add(cam.pos, norm(vlerp(forward, destination, tracking)));
+          }
           const e2 = easeFlight(clamp(raw + 0.01));
           const a = cyl(flight.from.pos), b = cyl(to.pos);
           const rate = wrap(b[1] - a[1]) * (e2 - e) / (0.01 * flight.dur / 1000);
           cam.roll += clamp(-rate * 0.05, -0.07, 0.07);
-          cam.fov += Math.sin(Math.PI * e) * 0.05;
-          const sh = Math.sin(Math.PI * raw) * 0.0022;
-          cam.look = add(cam.look, [Math.sin(tSec * 13.1) * sh, Math.sin(tSec * 10.7 + 1) * sh, Math.sin(tSec * 8.3 + 2) * sh]);
+          cam.fov += Math.sin(Math.PI * e) * 0.10;
         }
         hist = 0.78; clampK = 0.85; expT = 0.95;
         if (raw >= 1) { const f = flight; flight = null; cam = f.to(); f.onEnd && f.onEnd(); }
