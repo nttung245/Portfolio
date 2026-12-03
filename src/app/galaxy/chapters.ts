@@ -26,6 +26,8 @@ export type Chapter = {
   R: number;
   type: number;
   phase: number;
+  // Altitude in planet radii, horizon in normalized screen height, bank and lens in degrees.
+  shot: { altitude: number; horizon: number; bank: number; lens: number; accent: string; bearing?: number; heading?: number; flyby?: boolean };
   body: () => string;
 };
 
@@ -43,6 +45,7 @@ const degreeProgress = () => {
 export const CHAPTERS: Chapter[] = [
   {
     id: "profile", num: "I", topic: "Profile", orbit: 11.6, R: 0.56, type: 0, phase: 0.9,
+    shot: { altitude: 0.15, horizon: -0.13, bank: -5, lens: 48, accent: "#acd5df" },
     body: () => `
       <figure class="still"><img src="${galaxy.photo}" alt="${esc(galaxy.photoAlt)}" /></figure>
       <p class="lede">${esc(galaxy.profile)}</p>
@@ -54,6 +57,7 @@ export const CHAPTERS: Chapter[] = [
   },
   {
     id: "objective", num: "II", topic: "Objective", orbit: 14.7, R: 0.72, type: 1, phase: 3.3,
+    shot: { altitude: 0.32, horizon: 0.01, bank: 8, lens: 54, bearing: 29, heading: -38, accent: "#ebc18d" },
     body: () => `
       ${objective.map((p) => `<p class="lede">${esc(p)}</p>`).join("")}
       <p class="sub mono">Focus</p>
@@ -61,6 +65,7 @@ export const CHAPTERS: Chapter[] = [
   },
   {
     id: "experience", num: "III", topic: "Experience", orbit: 17.9, R: 0.84, type: 2, phase: 5.5,
+    shot: { altitude: 0.08, horizon: -0.01, bank: -4, lens: 46, bearing: -42, heading: 24, accent: "#97d8d5" },
     body: () => `
       <div class="bigstat"><span class="n display tab">${headlineStat.value}<small>%</small></span><p>${esc(headlineStat.caption)}</p></div>
       <hr class="rule" />
@@ -79,6 +84,7 @@ export const CHAPTERS: Chapter[] = [
   },
   {
     id: "playground", num: "IV", topic: "Playground", orbit: 21.1, R: 0.76, type: 3, phase: 2.0,
+    shot: { altitude: 0.18, horizon: -0.19, bank: -10, lens: 53, bearing: 65, heading: 12, accent: "#e9ab89" },
     body: () => `
       <p class="lede">${esc(playground.intro)}</p>
       <div class="worlds">
@@ -97,6 +103,7 @@ export const CHAPTERS: Chapter[] = [
   },
   {
     id: "skills", num: "V", topic: "Skills", orbit: 24.3, R: 0.72, type: 4, phase: 4.3,
+    shot: { altitude: 0.1, horizon: 0.09, bank: 6, lens: 50, bearing: -24, heading: 0, accent: "#b1dfee" },
     body: () => `
       <p class="lede">${toolCount} ${esc(galaxy.skillsNote)}</p>
       <div style="margin-top:16px">${skillGroups
@@ -105,6 +112,7 @@ export const CHAPTERS: Chapter[] = [
   },
   {
     id: "education", num: "VI", topic: "Education", orbit: 27.5, R: 0.66, type: 5, phase: 0.15,
+    shot: { altitude: 4.5, horizon: 0.08, bank: -8, lens: 52, accent: "#c9c0e4", flyby: true },
     body: () => {
       const p = degreeProgress();
       const [from, to] = education.period.split("–").map((x) => x.trim());
@@ -123,6 +131,7 @@ export const CHAPTERS: Chapter[] = [
   },
   {
     id: "contact", num: "VII", topic: "Contact", orbit: 30.7, R: 0.62, type: 6, phase: 2.6,
+    shot: { altitude: 0.12, horizon: 0.02, bank: 3, lens: 47, bearing: 22, heading: -13, accent: "#e9c697" },
     body: () => `
       <p class="talk display">${esc(contact.title)}</p>
       <p class="lede">${esc(contact.note)}</p>

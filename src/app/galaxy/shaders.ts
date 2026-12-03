@@ -4,7 +4,7 @@
 //   DOWN/UP bloom: 13-tap downsample, tent upsample
 //   STREAK  a faint anamorphic streak from the brightest light
 //   FINAL   lens fringing, ACES filmic curve, vignette, 24 fps grain
-// BAKE_DISK and BAKE_SKY run once at start. "//#include noise" is replaced with NOISE.
+// Materials are baked once. The stellar map is only needed on the first visit.
 
 export const NOISE = `float h13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 float vnoise(vec3 x) {
@@ -43,11 +43,64 @@ in vec2 v; out vec4 o;
 void main() {
   float lon = (v.x - 0.5) * 6.2831853, lat = (v.y - 0.5) * 3.14159265;
   vec3 d = vec3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon));
-  float gal = exp(-pow(dot(d, normalize(vec3(0.25, 1.0, -0.35))), 2.0) * 10.0);
-  float neb = fbm4(d * 3.5 + 2.0);
-  float dust = fbm4(d * 8.0 + 5.0);
-  vec3 c = vec3(0.012, 0.013, 0.019) * gal * smoothstep(0.3, 0.85, neb) * (1.0 - 0.75 * smoothstep(0.45, 0.7, dust)) * 1.6;
-  o = vec4(c * 20.0, 1.0);
+  float latitude = dot(d, normalize(vec3(0.38, 1.0, -0.13)));
+  float neb = fbm5(d * 4.2 + 2.0);
+  float dust = fbm5(d * 18.0 + neb * 3.8);
+  float spine = latitude + 0.42 * (neb - 0.48);
+  float band = exp(-spine * spine * 42.0);
+  float laneDistance = (spine + 0.09 * (dust - 0.5)) * 20.0;
+  float darkLane = exp(-laneDistance * laneDistance);
+  float clusters = smoothstep(0.28, 0.76, dust + 0.19 * (fbm4(d * 68.0) - 0.5));
+  vec3 haze = mix(vec3(0.012, 0.024, 0.045), vec3(0.084, 0.056, 0.036), smoothstep(0.36, 0.68, neb));
+  vec3 c = haze * band * (0.22 + 1.3 * clusters) * (1.0 - 0.86 * darkLane);
+  o = vec4(c * 10.0, 1.0 - darkLane * band * 0.78);
+}
+`;
+
+// A seamless spherical map shared by the seven worlds. Fine terrain and weather are
+// baked once so a close horizon costs the same number of samples as a distant planet.
+export const BAKE_WORLD = `#version 300 es
+precision highp float;
+in vec2 v; out vec4 o;
+//#include noise
+void main() {
+  float lon = (v.x - 0.5) * 6.2831853, lat = (v.y - 0.5) * 3.14159265;
+  vec3 n = vec3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon));
+  vec3 warp = vec3(fbm4(n * 3.0), fbm4(n * 3.0 + 6.0), fbm4(n * 3.0 + 12.0)) - 0.48;
+  vec3 p = n * 5.5 + warp * 2.8;
+  float elevation = fbm5(p);
+  float ridges = 1.0 - smoothstep(0.015, 0.20, abs(fbm5(p * 3.1 + elevation * 2.8) - 0.48));
+  float weather = fbm5(n * vec3(6.0, 18.0, 6.0) + warp * 4.5);
+  float grain = fbm4(p * 14.0 + 3.0 * ridges);
+  o = vec4(elevation, ridges, weather, grain);
+}
+`;
+
+// Material coordinates for the opening shot. Baking on a sphere keeps the seam continuous
+// and lets both sides of the ejecta sample the same expanding folds every frame.
+export const BAKE_STELLAR = `#version 300 es
+precision highp float;
+in vec2 v; out vec4 o;
+//#include noise
+void main() {
+  float lon = (v.x - 0.5) * 6.2831853, lat = (v.y - 0.5) * 3.14159265;
+  vec3 d = vec3(cos(lat) * cos(lon), sin(lat), cos(lat) * sin(lon));
+  vec3 warp = vec3(fbm4(d * 3.0), fbm4(d * 3.0 + 8.1), fbm4(d * 3.0 + 4.7));
+  vec3 p = d * 5.0 + 2.2 * warp;
+  float convection = fbm5(p);
+  float folds = fbm4(p * 2.7 + convection * 2.0);
+  // Cell interiors are bright, with narrow cooling lanes where two cells meet.
+  vec3 grain = d * 46.0 + warp * 3.0;
+  vec3 cell = floor(grain), local = fract(grain);
+  float first = 8.0, second = 8.0;
+  for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
+    vec3 offset = vec3(x,y,z), id = cell + offset;
+    vec3 delta = offset + 0.2 + 0.6 * vec3(h13(id), h13(id + 7.1), h13(id + 15.3)) - local;
+    float dist = dot(delta, delta);
+    second = min(second, max(first, dist));
+    first = min(first, dist);
+  }
+  o = vec4(convection, folds, smoothstep(0.015, 0.32, second - first), warp.x);
 }
 `;
 
@@ -70,6 +123,8 @@ uniform vec4 uPi[7];   // type, spin phase, highlight, -
 uniform float uEnc;
 uniform sampler2D uDiskTex;
 uniform sampler2D uSkyTex;
+uniform sampler2D uStellarTex;
+uniform sampler2D uWorldTex;
 uniform float uPx;     // render pixels per screen (CSS) pixel
 
 const float DIN = 2.6;    // disk inner edge (Schwarzschild radii)
@@ -80,6 +135,9 @@ const float TAU = 6.2831853;
 
 //#include noise
 vec3 lin(vec3 c) { return pow(c, vec3(2.2)); }
+vec2 sphereUV(vec3 d) {
+  return vec2(atan(d.z, d.x) / TAU, asin(clamp(d.y, -1.0, 1.0)) / 3.14159265) + 0.5;
+}
 
 // Trace the gas back to where it entered the flow. Both speeds rise toward the hole:
 // the inward speed is proportional to 1/r and the angular speed to 1/r^1.5.
@@ -91,8 +149,8 @@ vec3 infallingDust(float r, float angle) {
   vec2 uv = vec2(sourceAngle - sourceTime * 0.13,
                  0.5 + 0.35 * sin(TAU * sourceAngle + sourceTime * 0.41));
   vec4 dust = textureLod(uDiskTex, uv, 0.0);
-  float phase = TAU * (5.0 * sourceAngle + 0.23 * dust.r);
-  float filament = 1.0 - smoothstep(0.04, 0.48, abs(sin(phase * 0.5)));
+  float ridge = abs(dust.b - 0.47 + 0.11 * (dust.g - 0.5));
+  float filament = 1.0 - smoothstep(0.012, 0.09, ridge);
   float pulse = 0.5 + 0.5 * cos(TAU * (0.86 * sourceTime + 7.0 * sourceAngle) + 5.0 * dust.b);
   float knots = pulse * pulse * pulse * (0.45 + 0.85 * dust.g);
 
@@ -100,7 +158,7 @@ vec3 infallingDust(float r, float angle) {
   float heat = 1.0 - smoothstep(2.3, 10.5, r);
   float plunge = mix(0.45, 1.0, smoothstep(1.6, DIN, r));
   vec3 ember = mix(vec3(1.0, 0.25, 0.065), vec3(1.0, 0.68, 0.37), heat);
-  return ember * (edge * plunge * filament * (0.1 + 1.5 * knots) * (0.65 + heat));
+  return ember * (edge * plunge * filament * (0.045 + 0.85 * knots) * (0.65 + heat));
 }
 
 /* ---- accretion disk ----
@@ -125,14 +183,14 @@ vec4 disk(vec3 p, vec3 toEye) {
   vec4 B = textureLod(uDiskTex, vec2(u + h13(vec3(floor(ph + 0.5), 3.0, 9.0)) - w * (t2 - 0.5) * P, vv), 0.0);
   float nA = A.r + (A.g - 0.5) * 0.28, nB = B.b + (B.a - 0.5) * 0.28;
   float n = 0.47 + ((nA - 0.47) * wA + (nB - 0.47) * wB) / sqrt(wA * wA + wB * wB);
-  float rings = 0.88 + 0.12 * sin(r * 10.0 + n * 4.0);
+  float rings = 0.83 + 0.17 * sin(r * 11.0 + n * 9.0 + (A.g * wA + B.a * wB) * 3.0);
   float dens = clamp(0.58 + (n - 0.47) * 1.8, 0.0, 1.35) * rings;
   float inner = smoothstep(0.0, 0.04, x);
   float outer = 1.0 - smoothstep(0.28, 1.0, x);
   float prof = pow(1.0 - x, 2.2);
   vec3 vdir = vec3(-p.z, 0.0, p.x) / r;
   float beta = 0.3 * sqrt(0.5 / (r - 1.0));
-  float dop = 1.0 / (sqrt(1.0 - beta * beta) * (1.0 - beta * dot(vdir, toEye)));
+  float dop = sqrt(1.0 - beta * beta) / (1.0 - beta * dot(vdir, toEye));
   float boost = dop * dop * dop * sqrt(1.0 - 1.0 / r);
   float I = (0.1 + 4.0 * prof) * inner * outer * dens * boost;
   vec3 c = mix(vec3(1.0, 0.8, 0.58), vec3(1.0, 0.46, 0.17), smoothstep(0.0, 0.42, x));
@@ -146,8 +204,8 @@ vec4 disk(vec3 p, vec3 toEye) {
 /* ---- sky: stars on a cube map (round points at any angle) and a faint galactic band ---- */
 vec3 stars(vec3 d) {
   vec3 c = vec3(0.0);
-  vec3 gN = normalize(vec3(0.25, 1.0, -0.35));
-  float gal = exp(-pow(dot(d, gN), 2.0) * 10.0);
+  float latitude = dot(d, normalize(vec3(0.38, 1.0, -0.13)));
+  float gal = exp(-latitude * latitude * 18.0);
   vec3 ad = abs(d);
   vec2 uv; float face;
   if (ad.x >= ad.y && ad.x >= ad.z) { uv = d.yz / ad.x; face = d.x > 0.0 ? 0.0 : 1.0; }
@@ -171,11 +229,11 @@ vec3 stars(vec3 d) {
       float b = exp(-dot(f, f) / (s * s));
       float m = pow((h - thr) / (1.0 - thr), 2.6);
       vec3 sc2 = mix(vec3(0.62, 0.74, 1.0), vec3(1.0, 0.8, 0.6), h13(vec3(id, face + 31.0)));
-      c += sc2 * b * norm * (0.01 + 2.4 * m) * (0.92 + 0.08 * sin(uTime * 1.9 + h * 90.0));
+      c += sc2 * b * norm * (0.01 + 2.3 * m);
     }
   }
-  c += textureLod(uSkyTex, vec2(atan(d.z, d.x) / 6.2831853 + 0.5, asin(clamp(d.y, -1.0, 1.0)) / 3.14159265 + 0.5), 0.0).rgb * 0.05;
-  return c;
+  vec4 sky = textureLod(uSkyTex, sphereUV(d), 0.0);
+  return c * sky.a + sky.rgb * 0.1;
 }
 
 /* ---- stellar collapse intro ----
@@ -190,57 +248,103 @@ vec3 photosphere(vec3 col, vec3 ro, vec3 rd) {
   float impact = length(ro + rd * closest);
   float pixel = 2.0 * closest * uTan / uRes.y;
   float coverage = clamp((radius - impact) / pixel + 0.5, 0.0, 1.0);
-  float halo = exp(-max(impact - radius, 0.0) * 3.5 / radius);
-  col += vec3(1.0, 0.23, 0.055) * light * halo * 0.11;
+  if (impact > radius * 1.65) return col;
+  float halfChord = sqrt(max(radius * radius - impact * impact, 0.0));
+  vec3 n = normalize(ro + rd * (closest - halfChord));
+  float angle = uTime * 0.09;
+  vec3 materialDir = vec3(cos(angle) * n.x + sin(angle) * n.z, n.y, -sin(angle) * n.x + cos(angle) * n.z);
+  vec4 mat = textureLod(uStellarTex, sphereUV(materialDir), 0.0);
+  float height = max(impact / radius - 1.0, 0.0);
+  float streamer = smoothstep(0.33, 0.68, mat.r);
+  float corona = exp(-height * 29.0) + streamer * exp(-height * mix(15.0, 7.0, mat.a));
+  col += vec3(0.8, 0.30, 0.095) * light * corona * 0.16;
   if (coverage <= 0.0) return col;
 
-  float nearHit = closest - sqrt(max(radius * radius - impact * impact, 0.0));
-  vec3 n = normalize(ro + rd * nearHit);
-  float angle = uTime * 0.18;
-  vec3 p = vec3(cos(angle) * n.x + sin(angle) * n.z, n.y, -sin(angle) * n.x + cos(angle) * n.z);
-  vec3 flow = p * 6.0 + vec3(uTime * 0.17, 0.0, -uTime * 0.09);
-  float granules = fbm4(flow + vec3(vnoise(p * 14.0)) * 0.7);
-  float cells = vnoise(p * 46.0 + granules * 1.6);
-  float hot = smoothstep(0.27, 0.77, granules * 0.75 + cells * 0.25);
-  float limb = 0.26 + 0.74 * pow(max(0.0, dot(-rd, n)), 0.48);
-  float heat = light * (0.36 + hot * 1.12) * limb;
-  vec3 surfaceLight = mix(vec3(0.83, 0.08, 0.018), vec3(1.74, 0.94, 0.45), hot) * heat;
-  return mix(col, surfaceLight, coverage);
+  float mu = max(0.0, dot(-rd, n));
+  float limb = 0.23 + 0.77 * mu;
+  float hot = smoothstep(0.22, 0.72, mat.r);
+  float detail = smoothstep(40.0, 125.0, radius / pixel);
+  float granules = mix(0.65, mat.b, detail);
+  vec3 plasma = mix(vec3(0.41, 0.13, 0.052), vec3(1.56, 0.94, 0.42), hot);
+  plasma *= 0.62 + 0.55 * granules + 0.19 * mat.g;
+  // Shock breakout reaches the mottled surface at slightly different times.
+  float arrival = 0.07 * (mat.a + dot(n, vec3(0.24, -0.30, 0.20)));
+  float crest = (uStellar.z - arrival) / 0.046;
+  plasma += vec3(1.5, 2.3, 3.4) * exp(-crest * crest) * (0.30 + 0.70 * granules);
+  return mix(col, plasma * limb * light, coverage * smoothstep(0.0, 0.38, light));
 }
 
 vec3 ejecta(vec3 col, vec3 ro, vec3 rd) {
   float age = uStellar.z;
   if (age <= 0.0 || age >= 1.0) return col;
 
-  // A thick, slightly elongated shell. The chord through the near side sets optical depth,
-  // so the thinner-looking filaments at its edge can glow without a screen-wide flash.
-  vec3 shape = vec3(1.0, 1.19, 0.92);
-  vec3 origin = (ro - vec3(0.55, 0.4, -0.45) * age) * shape;
-  vec3 ray = normalize(rd * shape);
+  // A tilted bipolar outflow. Stretch in object space so the lobes keep
+  // their depth and silhouette throughout the camera pullback.
+  const vec3 axis = vec3(0.88, 0.39, -0.27);
+  float stretch = 0.50 * smoothstep(0.0, 0.28, age);
+  vec3 origin = ro - axis * (1.6 * age);
+  origin -= axis * dot(origin, axis) * stretch;
+  vec3 ray = normalize(rd - axis * dot(rd, axis) * stretch);
   float closest = -dot(origin, ray);
   float impact = length(origin + closest * ray);
-  float outer = 3.5 + 24.0 * age;
-  if (impact >= outer) return col;
-  float inner = outer - (0.58 + 6.2 * age);
+  float radius = 1.72 + 14.0 * age + 2.3 * (1.0 - exp(-14.0 * age));
+  float roughness = mix(0.06, 0.31, smoothstep(0.0, 0.32, age));
+  float width = 0.16 + 2.6 * age;
+  float outer = radius * (1.0 + roughness) + width;
+  // The forward shock sweeps ahead of the heavier ejecta. The path through its
+  // thin skin brightens the limb, leaving the collapsing core visible through it.
+  float shockTime = smoothstep(0.0, 0.035, age) * (1.0 - smoothstep(0.22, 0.68, age));
+  float shockRadius = radius + 9.0 * age;
+  if (shockTime > 0.0 && impact < shockRadius * 1.10 && closest > 0.0) {
+    vec3 limb = (origin + ray * closest) / max(impact, 0.001);
+    vec4 ambient = textureLod(uStellarTex, sphereUV(limb), 0.0);
+    float radiusHere = shockRadius * (1.0 + 0.13 * (ambient.a - 0.5) + 0.035 * (ambient.g - 0.5));
+    float thickness = 0.06 + 0.32 * age;
+    float delta = radiusHere - impact;
+    float column = sqrt(max(delta, 0.0)) - sqrt(max(delta - thickness, 0.0));
+    float arcs = smoothstep(0.36, 0.65, ambient.a) * smoothstep(0.32, 0.63, ambient.r);
+    float wake = exp(-max(delta, 0.0) / (4.0 * thickness));
+    col += vec3(0.63, 1.06, 1.65) * column * arcs * wake * shockTime * 2.2;
+  }
+  if (closest + outer <= 0.0 || impact >= outer) return col;
+  float inner = radius * (1.0 - roughness) - width;
   float outerChord = sqrt(outer * outer - impact * impact);
   float innerChord = sqrt(max(inner * inner - impact * impact, 0.0));
-  float nearStart = max(0.0, closest - outerChord);
-  float nearEnd = closest - innerChord;
-  float path = nearEnd - nearStart;
-  if (path <= 0.0) return col;
-
-  vec3 p = origin + ray * (nearStart + path * 0.42);
-  vec3 dir = normalize(p);
-  float large = fbm4(dir * 4.0 + vec3(4.0, 0.8, 1.3));
-  float fine = fbm4(dir * 15.0 + large * 2.0 + vec3(0.0, age * 1.5, 0.0));
-  float clumps = smoothstep(0.32, 0.67, large * 0.62 + fine * 0.38);
-  float density = (0.10 + 1.35 * clumps) / (1.0 + 22.0 * age * age);
-  float envelope = smoothstep(0.0, 0.09, age) * (1.0 - smoothstep(0.59, 1.0, age));
-  float opacity = (1.0 - exp(-path * density)) * envelope;
-  float flash = 1.0 - smoothstep(0.09, 0.52, age);
-  vec3 gas = mix(vec3(0.28, 0.038, 0.013), vec3(1.14, 0.45, 0.18), flash);
-  gas *= 0.3 + 0.95 * fine + 0.72 * clumps;
-  return mix(col, gas, opacity);
+  float dilution = smoothstep(0.0, 0.036, age) * (1.0 - smoothstep(0.61, 0.97, age))
+                 / (1.0 + 23.0 * age * age);
+  float sourceImpact = length(ro - rd * dot(ro, rd));
+  float core = mix(uStellar.x, 2.63, uStellar.w);
+  float coreCoverage = (1.0 - smoothstep(core * 0.98, core * 1.02, sourceImpact))
+                     * max(smoothstep(0.0, 0.38, uStellar.y), uStellar.w);
+  // Composite the rear wall first, then the front. Skip the empty cavity between them.
+  for (int wall = 0; wall < 2; wall++) {
+    float start = max(0.0, closest + (wall == 0 ? innerChord : -outerChord));
+    float end = closest + (wall == 0 ? outerChord : -innerChord);
+    float stepLen = (end - start) / 5.0;
+    if (stepLen <= 0.0) continue;
+    for (int i = 0; i < 5; i++) {
+      vec3 p = origin + ray * (end - (float(i) + 0.5) * stepLen);
+      float r = length(p);
+      vec3 dir = p / max(r, 0.001);
+      vec4 mat = textureLod(uStellarTex, sphereUV(dir), 0.0);
+      float polar = abs(dot(dir, axis));
+      float relief = clamp((mat.a - 0.49) * 3.3 + 1.2 * polar * polar - 0.52, -1.0, 1.0);
+      float depth = (r - radius * (1.0 + relief * roughness)) / width;
+      float sheet = exp(-2.8 * depth * depth) * (1.0 - smoothstep(0.8, 1.0, abs(depth)));
+      float filament = 1.0 - smoothstep(0.012, 0.12, abs(mat.g - 0.48));
+      float mass = smoothstep(0.31, 0.64, mat.r) * (0.25 + 1.45 * filament)
+                 * mix(0.36, 1.48, polar * polar);
+      float tau = stepLen * sheet * mass * dilution * (wall == 0 ? 1.0 - coreCoverage : 1.0);
+      float heat = (1.0 - smoothstep(0.04, 0.64, age)) * (0.42 + 0.58 * filament);
+      vec3 source = mix(vec3(0.19, 0.037, 0.018), vec3(3.5, 1.13, 0.26), heat * heat);
+      float ignition = (1.0 - smoothstep(0.045, 0.21, age)) * (0.35 + 0.65 * filament);
+      source = mix(source, vec3(2.35, 2.85, 3.6), ignition);
+      // Dense knots absorb the light from the center. Their inward faces stay hot.
+      source *= mix(0.36, 1.5, smoothstep(-0.72, 0.54, -depth + mat.g - 0.45));
+      col = mix(source, col, exp(-tau));
+    }
+  }
+  return col;
 }
 
 void writeScene(vec3 col, vec3 ro, vec3 rd) {
@@ -260,48 +364,80 @@ vec3 atmOf(float ty) {
   if (ty < 5.5) return vec3(0.72, 0.6, 1.0);
   return vec3(1.0, 0.78, 0.55);
 }
-vec3 surface(vec3 n, float ty, out float spec) {
+const vec3 ringNormal = vec3(0.5345, 0.8018, 0.2673);
+float ringDensity(float r, float footprint) {
+  float bands = 0.64 + 0.17 * sin(r * 53.0) + 0.13 * sin(r * 127.0) * (1.0 - smoothstep(0.004, 0.032, footprint));
+  float edges = smoothstep(1.36, 1.46, r) * (1.0 - smoothstep(2.41, 2.56, r));
+  float division = smoothstep(0.013, 0.055, abs(r - 2.12));
+  return bands * edges * division;
+}
+vec4 rings(vec3 ro, vec3 rd, float pixelAngle, out float t) {
+  vec4 pl = uPl[5];
+  vec3 oc = ro - pl.xyz;
+  float tilt = dot(rd, ringNormal);
+  t = 1e9;
+  if (abs(tilt) < 0.001) return vec4(0.0);
+  float hit = -dot(oc, ringNormal) / tilt;
+  if (hit <= 0.0) return vec4(0.0);
+  vec3 local = (oc + rd * hit) / pl.w;
+  float r = length(local);
+  if (r <= 1.36 || r >= 2.56) return vec4(0.0);
+  t = hit;
+  vec3 sun = normalize(-pl.xyz);
+  float axis = dot(local, sun);
+  float shadow = axis < 0.0 ? smoothstep(0.78, 1.20, length(local - sun * axis)) : 1.0;
+  float density = ringDensity(r, hit * pixelAngle / pl.w);
+  float alpha = 1.0 - exp(-density / max(abs(tilt), 0.18));
+  vec3 ice = mix(vec3(0.32, 0.24, 0.18), vec3(0.83, 0.77, 0.67), density);
+  return vec4(ice * alpha * (0.07 + 0.93 * shadow), alpha);
+}
+
+vec3 surface(vec3 n, float ty, vec4 m, vec4 towardLight, out float spec) {
+  float relief = clamp(0.92 + (m.r - towardLight.r) * 4.8 + (m.g - towardLight.g) * 0.34, 0.48, 1.34);
+  float height = m.r + m.g * 0.055;
   spec = 0.0;
-  if (ty < 0.5) {            // Profile: a dusty blue home world
-    float h = fbm5(n * 2.3 + 4.0);
-    float land = smoothstep(0.5, 0.535, h);
-    vec3 c = mix(vec3(0.02, 0.07, 0.16), vec3(0.38, 0.33, 0.25) * (0.75 + 0.5 * vnoise(n * 14.0)), land);
-    float cl = smoothstep(0.48, 0.78, fbm5(n * 3.2 + vec3(uTime * 0.012, 0.0, 0.0)));
-    c = mix(c, vec3(0.86, 0.86, 0.84), cl * 0.9);
-    spec = (1.0 - land) * (1.0 - cl);
-    return c;
+  if (ty < 0.5) {
+    float land = smoothstep(0.48, 0.505, height);
+    vec3 rock = mix(vec3(0.20, 0.28, 0.21), vec3(0.64, 0.52, 0.34), m.g) * relief;
+    vec3 c = mix(vec3(0.033, 0.13, 0.21), rock, land);
+    vec2 cloudsUV = sphereUV(n) + vec2(uTime * 0.0007, 0.0);
+    float vapour = textureLod(uWorldTex, cloudsUV, 0.0).b;
+    float cloud = smoothstep(0.47, 0.65, vapour);
+    c *= 1.0 - 0.36 * smoothstep(0.46, 0.65, towardLight.b);
+    spec = (1.0 - land) * (1.0 - cloud);
+    return mix(c, vec3(0.85, 0.88, 0.86), cloud);
   }
-  if (ty < 1.5) {            // Objective: amber gas giant
-    float t = n.y * 6.0 + fbm5(n * vec3(2.0, 5.0, 2.0)) * 2.6;
-    vec3 c = mix(vec3(0.5, 0.3, 0.16), vec3(0.86, 0.7, 0.5), 0.5 + 0.5 * sin(t * 3.1));
-    return c * (0.78 + 0.32 * fbm5(n * vec3(3.0, 16.0, 3.0)));
+  if (abs(ty - 1.0) < 0.5 || abs(ty - 5.0) < 0.5) {
+    bool amber = ty < 2.0;
+    vec3 eye = amber ? vec3(0.82, -0.24, 0.52) : vec3(-0.72, 0.32, 0.61);
+    vec3 delta = n - eye;
+    float dist = length(delta * vec3(1.0, 2.7, 1.0));
+    float swirl = exp(-dist * dist * 10.0);
+    float jet = n.y + swirl * (delta.x * 0.6 - delta.y) + (m.r - 0.5) * 0.13;
+    float belts = 0.5 + 0.5 * sin(jet * (amber ? 28.0 : 18.0) + 3.6 * m.b);
+    vec3 c = amber ? mix(vec3(0.38, 0.19, 0.105), vec3(0.89, 0.79, 0.61), belts)
+                   : mix(vec3(0.22, 0.24, 0.41), vec3(0.73, 0.71, 0.86), belts);
+    c = mix(c, amber ? vec3(0.65, 0.29, 0.14) : vec3(0.34, 0.32, 0.55), swirl * (0.5 + 0.35 * sin(dist * 62.0 + m.b * 5.0)));
+    return c * (0.65 + 0.53 * m.b + 0.17 * m.a);
   }
-  if (ty < 2.5) {            // Experience: water world
-    float w = sin(n.y * 70.0 + fbm5(n * 4.0) * 9.0) * 0.5 + 0.5;
-    spec = 1.0;
-    return mix(vec3(0.05, 0.17, 0.24), vec3(0.1, 0.3, 0.38), w * 0.6 + 0.4 * fbm5(n * 6.0));
+  if (ty < 2.5) {
+    float swell = smoothstep(0.38, 0.66, m.b);
+    spec = 0.68 + 0.32 * swell;
+    return mix(vec3(0.027, 0.105, 0.19), vec3(0.14, 0.41, 0.44), swell)
+         + vec3(0.19, 0.25, 0.24) * smoothstep(0.59, 0.75, m.a) * swell;
   }
-  if (ty < 3.5) {            // Playground: rust world
-    float h = fbm5(n * 3.0 + 9.0);
-    vec3 c = mix(vec3(0.34, 0.11, 0.05), vec3(0.72, 0.36, 0.18), h);
-    c *= 0.8 + 0.35 * vnoise(n * 20.0);
-    return mix(c, vec3(0.9, 0.87, 0.84), smoothstep(0.8, 0.86, abs(n.y) + h * 0.08));
+  if (ty < 3.5) {
+    float strata = smoothstep(0.18, 0.74, height + 0.045 * sin(height * 76.0));
+    vec3 rock = mix(vec3(0.28, 0.115, 0.062), vec3(0.77, 0.44, 0.24), strata) * relief;
+    return mix(rock, vec3(0.85, 0.84, 0.78), smoothstep(0.76, 0.86, abs(n.y) + 0.14 * height));
   }
-  if (ty < 4.5) {            // Skills: ice world
-    float h = fbm5(n * 3.6 + 2.0);
-    vec3 c = vec3(0.74, 0.82, 0.9) * (0.78 + 0.3 * h);
-    float cr = 1.0 - smoothstep(0.0, 0.025, abs(fbm5(n * 5.0 + 7.0) - 0.48));
-    spec = 0.35;
-    return mix(c, vec3(0.2, 0.36, 0.52), cr * 0.75);
+  if (ty < 4.5) {
+    float fault = smoothstep(0.82, 1.0, m.g);
+    spec = mix(0.28, 0.75, fault);
+    return mix(vec3(0.75, 0.86, 0.90) * (0.76 + 0.5 * m.a), vec3(0.12, 0.34, 0.43), fault) * relief;
   }
-  if (ty < 5.5) {            // Education: violet giant
-    float t = n.y * 5.0 + fbm5(n * vec3(2.0, 4.0, 2.0)) * 2.0;
-    vec3 c = mix(vec3(0.36, 0.32, 0.5), vec3(0.78, 0.74, 0.88), 0.5 + 0.5 * sin(t * 2.6));
-    return c * (0.82 + 0.25 * fbm5(n * vec3(3.0, 14.0, 3.0)));
-  }
-  float h = fbm5(n * 2.6 + 5.0);  // Contact: desert world
-  float rid = abs(sin(n.x * 26.0 + n.z * 9.0 + h * 12.0));
-  return mix(vec3(0.5, 0.34, 0.2), vec3(0.84, 0.66, 0.44), h) * (0.82 + 0.18 * rid);
+  float dune = 0.5 + 0.5 * sin(n.x * 98.0 + n.z * 22.0 + height * 56.0 + m.b * 2.0);
+  return mix(vec3(0.41, 0.25, 0.14), vec3(0.83, 0.67, 0.45), height) * relief * (0.72 + 0.28 * dune);
 }
 vec3 shadePlanet(vec3 hp, vec3 rd, vec4 pl, vec4 pi) {
   vec3 n = normalize(hp - pl.xyz);
@@ -310,17 +446,52 @@ vec3 shadePlanet(vec3 hp, vec3 rd, vec4 pl, vec4 pi) {
   float cs = cos(ang), sn = sin(ang);
   vec3 tn = vec3(cs * n.x - sn * n.z, n.y, sn * n.x + cs * n.z);
   float spec;
-  vec3 alb = lin(surface(tn, pi.x, spec));
+  vec3 sunDir = vec3(cs * L.x - sn * L.z, L.y, sn * L.x + cs * L.z);
+  vec4 m = textureLod(uWorldTex, sphereUV(tn), 0.0);
+  vec4 towardLight = textureLod(uWorldTex, sphereUV(normalize(tn + 0.018 * sunDir)), 0.0);
+  vec3 alb = lin(surface(tn, pi.x, m, towardLight, spec));
   float ndl = dot(n, L);
   vec3 lc = vec3(1.0, 0.8, 0.6) * 3.4 * pow(13.0 / length(pl.xyz), 0.6);
-  vec3 c = alb * (smoothstep(-0.06, 1.0, ndl) * lc + vec3(0.0012, 0.0018, 0.0032));
+  if (pi.x == 5.0 && abs(dot(L, ringNormal)) > 0.001) {
+    float travel = -dot(n, ringNormal) / dot(L, ringNormal);
+    if (travel > 0.0) lc *= 1.0 - 0.65 * ringDensity(length(n + travel * L), 0.02);
+  }
+  // The extended disk still lights part of the sky when its center is below the horizon.
+  float diskAngle = min(0.66, 7.5 / length(pl.xyz));
+  float daylight = max(0.0, ndl + diskAngle);
+  daylight = ndl > diskAngle ? ndl : daylight * daylight / (4.0 * diskAngle);
+  vec3 skyFill = mix(vec3(0.019, 0.028, 0.047), vec3(0.095, 0.125, 0.15), smoothstep(-0.85, 0.12, ndl));
+  vec3 c = alb * (daylight * lc + skyFill);
   vec3 hv = normalize(L - rd);
-  c += lc * spec * 0.28 * pow(max(dot(n, hv), 0.0), 60.0) * smoothstep(0.0, 0.15, ndl);
+  c += lc * spec * 0.68 * pow(max(dot(n, hv), 0.0), mix(35.0, 130.0, m.a)) * smoothstep(0.0, 0.15, ndl);
   float fr = pow(1.0 - max(dot(n, -rd), 0.0), 3.0);
   vec3 atm = lin(atmOf(pi.x));
-  c += atm * fr * smoothstep(-0.3, 0.7, ndl) * 1.3;
+  c += atm * fr * smoothstep(-0.36, 0.64, ndl) * 0.74;
   c += atm * pi.z * fr * 0.8;
   return c;
+}
+
+// The ring system is wholly outside the strong-field march. Composite straight-ray
+// hits in depth order on each side of that region, including partial planet limbs.
+void outerBodies(float limit, vec3 planetColor, float coverage,
+                 inout float planetT, inout float haloT, vec3 halo, inout float ringT, vec4 ring,
+                 inout vec3 col, inout float transmission) {
+  for (int layer = 0; layer < 3; layer++) {
+    float t = min(planetT, min(haloT, ringT));
+    if (t >= limit || transmission < 0.001) break;
+    if (t == planetT) {
+      col += transmission * coverage * planetColor;
+      transmission *= 1.0 - coverage;
+      planetT = 1e9;
+    } else if (t == haloT) {
+      col += transmission * halo;
+      haloT = 1e9;
+    } else {
+      col += transmission * ring.rgb;
+      transmission *= 1.0 - ring.a;
+      ringT = 1e9;
+    }
+  }
 }
 
 void main() {
@@ -355,7 +526,7 @@ void main() {
       }
     }
     if (dd > pl.w) {
-      float x = (dd - pl.w) / (pl.w * 0.045);
+      float x = (dd - pl.w) / (pl.w * 0.019);
       if (x < 7.0 && -b < tH) {
         float lit = smoothstep(-0.35, 0.6, dot(perp / max(dd, 1e-5), normalize(-pl.xyz)));
         tH = -b; hC = lin(atmOf(uPi[i].x)) * exp(-x) * lit * 0.7;
@@ -364,13 +535,15 @@ void main() {
   }
 
   vec3 col = vec3(0.0);
+  vec3 planetColor = cP > 0.0 ? shadePlanet(hpP, rd, pP, pI) : vec3(0.0);
+  float ringT;
+  vec4 ringLight = rings(ro, rd, pixA, ringT);
   float bImp = length(cross(ro, rd));
 
   // weak field: the ray never comes near the disk, so bend it analytically and skip the march
   if (bImp > 12.5) {
     float trF = 1.0;
-    if (tH < tP) col += hC;
-    if (tP < 1e8) { col += cP * shadePlanet(hpP, rd, pP, pI); trF = 1.0 - cP; }
+    outerBodies(1e8, planetColor, cP, tP, tH, hC, ringT, ringLight, col, trF);
     if (trF > 0.001) {
       float s0 = dot(ro, rd);
       vec3 c0 = ro - rd * s0;
@@ -392,12 +565,8 @@ void main() {
   if (dot(ro, ro) > RJ * RJ && s0 < 0.0) {
     float s1 = -sqrt(RJ * RJ - bImp * bImp);
     float jl = s1 - s0;
-    if (tH < jl) { col += hC; tH = 1e9; }
-    if (tP < jl) {
-      col += cP * shadePlanet(hpP, rd, pP, pI);
-      if (cP > 0.999) { writeScene(col, ro, rd); return; }
-      tr0 = 1.0 - cP; tP = 1e9;
-    }
+    outerBodies(jl, planetColor, cP, tP, tH, hC, ringT, ringLight, col, tr0);
+    if (tr0 < 0.001) { writeScene(col, ro, rd); return; }
     vec3 c0 = ro - rd * s0;
     float bend = (s1 / sqrt(s1 * s1 + bImp * bImp) - s0 / sqrt(s0 * s0 + bImp * bImp)) / max(bImp, 1e-3);
     pos = ro + rd * jl;
@@ -417,7 +586,7 @@ void main() {
     float sl = dt * length(vel);
     if (trav + sl >= tH) { col += tr * hC; tH = 1e9; }
     if (trav + sl >= tP) {
-      col += tr * cP * shadePlanet(hpP, rd, pP, pI);
+      col += tr * cP * planetColor;
       tr *= 1.0 - cP; tP = 1e9;
       if (tr < 0.01) { stop = true; break; }
     }
@@ -438,8 +607,7 @@ void main() {
   }
   if (!stop && dot(pos, pos) < 9.0) stop = true;   // still circling the photon sphere: dark
   if (!stop) {
-    if (tH < 1e8) col += tr * hC;
-    if (tP < 1e8) { col += tr * cP * shadePlanet(hpP, rd, pP, pI); tr *= 1.0 - cP; }   // behind the hole, unlensed
+    outerBodies(1e8, planetColor, cP, tP, tH, hC, ringT, ringLight, col, tr);
     if (tr > 0.001) {
       // the rest of the bend, analytically; full lensing near the hole, eased off further out
       // so stars stay points instead of arcs
@@ -448,7 +616,7 @@ void main() {
       vec3 cc = pos - vn * s;
       float bb = max(length(cc), 1e-3);
       vec3 vEsc = normalize(vn - cc / bb * (1.0 - s / sqrt(s * s + bb * bb)) / bb);
-      vec3 sd = normalize(mix(rd, vEsc, mix(0.1, 1.0, smoothstep(10.0, 2.8, rmin))));
+      vec3 sd = normalize(mix(rd, vEsc, mix(1.0, 0.1, smoothstep(2.8, 10.0, rmin))));
       col += tr * stars(sd);
       // photon ring: placed by impact parameter, about a pixel wide at any distance, so it is a
       // clean line instead of a string of beads
