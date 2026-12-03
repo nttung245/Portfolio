@@ -11,6 +11,9 @@ const SOURCES: Record<string, string> = {
   "fs-scene": GLSL.SCENE, "fs-accum": GLSL.ACCUM, "fs-down": GLSL.DOWN, "fs-up": GLSL.UP,
   "fs-streak": GLSL.STREAK, "fs-final": GLSL.FINAL, "fs-bake-disk": GLSL.BAKE_DISK, "fs-bake-sky": GLSL.BAKE_SKY,
 };
+const INTRO_DURATION = 6.8; // seconds, including the camera's return to Orbit view
+const COLLAPSE_START = 2.72;
+const ORBIT_LIGHT = [0, 0, -1, 1]; // no photosphere or ejecta, full disk and sky
 
 export function startGalaxy(): () => void {
   const life = new AbortController();
@@ -38,6 +41,7 @@ export function startGalaxy(): () => void {
   const lerp = (a, b, t) => a + (b - a) * t;
   const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
   const smoother = (t) => t * t * t * (t * (t * 6 - 15) + 10);
+  const ramp = (start, end, time) => smoother(clamp((time - start) / (end - start)));
   const rot = (v, k, a) => { const c = Math.cos(a), s = Math.sin(a); return add(add(mul(v, c), mul(cross(k, v), s)), mul(k, dot(k, v) * (1 - c))); };
   const mulberry = (a) => () => { a |= 0; a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   const halton = (i, b) => { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; };
@@ -406,6 +410,18 @@ export function startGalaxy(): () => void {
     const shift = narrow() ? [0, 0.34] : [0.16 * (W / H), 0.05];
     return { pos: [d * Math.cos(p) * Math.sin(y), d * Math.sin(p), d * Math.cos(p) * Math.cos(y)], look: [0, 0, 0], up: [0, 1, 0], shift, fov: FOV_ORBIT, roll: f.r };
   }
+  function introCamera(elapsed, now) {
+    const approach = ramp(0, 2.75, elapsed);
+    const retreat = ramp(3.15, INTRO_DURATION, elapsed);
+    const nearest = Math.max(14, (10.5 * H) / W);
+    const distance = nearest * Math.pow(230 / nearest, 1 - approach);
+    const yaw = lerp(-0.46, -0.28, approach);
+    const pitch = lerp(0.08, 0.17, approach);
+    const view = orbitCam(lerp(yaw, orb.yaw.x, retreat), lerp(pitch, orb.pitch.x, retreat),
+      lerp(distance, orb.dist.x, retreat), now / 1000);
+    view.shift = view.shift.map((axis) => axis * retreat);
+    return view;
+  }
   // On the planet: just above its surface, the disk rising over the limb.
   function landingCam(i) {
     const c = CH[i], Pp = planetPos[i], R = c.R;
@@ -453,16 +469,17 @@ export function startGalaxy(): () => void {
   }
 
   /* =================== state =================== */
-  let mode = "intro";            // intro | orbit | fly | landed
+  let mode = "orbit";            // intro | orbit | fly | landed
   let flight = null, current = -1, seq = 0, hover = -1, hoverNode = -1;
-  let simT = 0, diskT = 0, ts = 1, tsTarget = 1, overA = 0, fade = 0, exposure = 1;
+  let simT = 0, diskT = 0, ts = 1, tsTarget = 1, overA = 0, exposure = 1;
   let cam = null, prevPos = null, camSpeed = 0;
-  const planetPos = CH.map(() => [0, 0, 0]);
+  const planetPos = CH.map((c) => orbitPoint(c.orbit, c.phase));
   const t0 = performance.now();
-  let introStart = t0;
-  const playIntro = !reduce && session.get("ix-intro") !== "1";
-  const INTRO = 9000;
-  const introFrom = { yaw: -0.8, pitch: 0.028, dist: 15 };
+  let introStart: number | undefined;
+  const initialChapter = byId(location.hash.slice(1));
+  const playIntro = !reduce && initialChapter < 0 && session.get("ix-intro") !== "1";
+  const introTitle = $("#intro");
+  const skipIntro = $("#skip") as HTMLButtonElement;
 
   const labels = CH.map((c, i) => {
     const b = document.createElement("button");
@@ -485,11 +502,16 @@ export function startGalaxy(): () => void {
     $("#chapters").appendChild(b);
   });
   const chapterBtns = $$("#chapters button");
+  const orbitUi = [...document.querySelectorAll<HTMLElement>(".orbit-ui")];
+  const landingControls = document.querySelector<HTMLElement>(".bar.bot")!;
 
   function setMode(m) {
     mode = m;
     document.body.classList.remove("intro", "orbit", "fly", "landed");
     document.body.classList.add(m);
+    skipIntro.hidden = m !== "intro";
+    orbitUi.forEach((element) => { element.inert = m !== "orbit"; });
+    landingControls.inert = m !== "landed";
     applyBars();
   }
   function fly(to, dur, lift, onEnd) {
@@ -501,7 +523,7 @@ export function startGalaxy(): () => void {
 
   function land(i, push = true) {
     if (i < 0 || i >= CH.length) return;
-    if (mode === "intro") endIntro(true);
+    if (mode === "intro") endIntro();
     const fromPlanet = mode === "landed" || (mode === "fly" && current >= 0);
     current = i; hover = -1; tsTarget = 0;
     const s = ++seq;
@@ -570,23 +592,21 @@ export function startGalaxy(): () => void {
 
   function after(s, ms, fn) { setTimeout(() => { if (s === seq) fn(); }, ms); }
 
-  function endIntro(fast) {
+  function endIntro(now = performance.now()) {
     if (mode !== "intro") return;
     session.set("ix-intro", "1");
-    $$("#intro > *").forEach((e) => e.classList.remove("show"));
-    $("#fade").classList.add("off");
-    setBars(0);
-    if (fast) { fade = Math.max(fade, 0.6); setMode("orbit"); cam = orbitCam(); flight = null; }
-    else fly(() => orbitCam(), 1600, 0, () => setMode("orbit"));
-    const i = byId(location.hash.slice(1));
-    if (i >= 0 && !fast) setTimeout(() => land(i, false), 1700);
+    introTitle.classList.remove("show");
+    cam = orbitCam(orb.yaw.x, orb.pitch.x, orb.dist.x, now / 1000);
+    histValid = false;
+    barRatio = 0;
+    setMode("orbit");
   }
 
   /* =================== input =================== */
   const stage = $("#stage");
   let down = null;
   stage.addEventListener("pointerdown", (e) => {
-    if (mode === "intro") { endIntro(false); return; }
+    if (mode === "intro") { endIntro(); return; }
     down = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, lt: performance.now(), vx: 0, vy: 0, moved: false };
     stage.setPointerCapture(e.pointerId);
   });
@@ -641,7 +661,7 @@ export function startGalaxy(): () => void {
   }
 
   addEventListener("keydown", (e) => {
-    if (mode === "intro") { endIntro(false); return; }
+    if (mode === "intro") { if (e.key === "Escape") endIntro(); return; }
     if (e.key === "Escape") leave();
     if (mode === "landed" || (mode === "fly" && current >= 0)) {
       if (e.key === "ArrowRight" && current < CH.length - 1) land(current + 1);
@@ -657,7 +677,7 @@ export function startGalaxy(): () => void {
     else if (t.hasAttribute("data-prev") && current > 0) land(current - 1);
     else if (t.hasAttribute("data-next") && current >= 0 && current < CH.length - 1) land(current + 1);
   }, { signal: life.signal });
-  $("#skip").addEventListener("click", () => endIntro(false));
+  skipIntro.addEventListener("click", () => endIntro(), { signal: life.signal });
   addEventListener("popstate", () => { const i = byId(location.hash.slice(1)); if (i >= 0) land(i, false); else leave(false); });
   addEventListener("resize", () => { resizePending = true; });
 
@@ -761,7 +781,7 @@ export function startGalaxy(): () => void {
 
   /* =================== render =================== */
   let frameNo = 0, prevB = null;
-  function render(B, hist, clampK, bloomK, now) {
+  function render(B, hist, clampK, bloomK, now, stellarLight, fade) {
     frameNo++;
     const jit = [halton((frameNo % 16) + 1, 2) - 0.5, halton((frameNo % 16) + 1, 3) - 0.5];
     CH.forEach((c, i) => { plBuf.set([...planetPos[i], c.R], i * 4); piBuf.set([c.type, c.phase * 3.1, i === hover ? 1 : 0, 0], i * 4); });
@@ -788,6 +808,7 @@ export function startGalaxy(): () => void {
     gl.uniform2f(p.u("uJit"), jit[0], jit[1]);
     gl.uniform1f(p.u("uTime"), diskT);
     gl.uniform1f(p.u("uInfallTime"), reduce ? 0 : diskT);
+    gl.uniform4fv(p.u("uStellar"), stellarLight);
     gl.uniform3fv(p.u("uCam"), B.pos); gl.uniform3fv(p.u("uRight"), B.right); gl.uniform3fv(p.u("uUp"), B.up); gl.uniform3fv(p.u("uFwd"), B.fwd);
     gl.uniform1f(p.u("uTan"), B.tan);
     gl.uniform2fv(p.u("uShift"), B.shift);
@@ -966,16 +987,25 @@ export function startGalaxy(): () => void {
     if (mode === "orbit" && !down && !reduce) orbitT.yaw += dt * 0.011;
     spring(orb.yaw, orbitT.yaw, 0.55, dt); spring(orb.pitch, orbitT.pitch, 0.55, dt); spring(orb.dist, orbitT.dist, 0.8, dt);
 
-    let hist = 0.9, clampK = 1, bloomK = 0.2, expT = 1;
+    let hist = 0.9, clampK = 1, bloomK = 0.2, expT = 1, fade = 1;
+    let stellarLight = ORBIT_LIGHT;
     if (mode === "intro") {
-      const e = easeFlight(clamp((now - introStart) / INTRO));
-      cam = orbitCam(lerp(introFrom.yaw, orb.yaw.x, e), lerp(introFrom.pitch, orb.pitch.x, e), lerp(introFrom.dist, orb.dist.x, e));
-      cam.shift = [cam.shift[0] * smoother(e), cam.shift[1] * smoother(e)];
-      fade = clamp((now - introStart) / 3200);
-      hist = 0.8;
-      if (now - introStart > INTRO) endIntro(false);
+      const elapsed = (now - (introStart ??= now)) / 1000;
+      if (elapsed >= INTRO_DURATION) {
+        endIntro(now);
+      } else {
+        cam = introCamera(elapsed, now);
+        const collapse = ramp(COLLAPSE_START, 3.72, elapsed);
+        const ejecta = (elapsed - COLLAPSE_START) / 3.6;
+        const disk = ramp(3.38, 4.65, elapsed);
+        stellarLight = [lerp(3.3, 2.7, collapse), 1 - collapse, ejecta, disk];
+        fade = ramp(0, 0.65, elapsed);
+        hist = 0.25; // the expanding gas lies at a different depth every frame
+        bloomK = lerp(0.13, 0.2, disk);
+        if (elapsed >= INTRO_DURATION - 1.3 && barRatio) setBars(0);
+        introTitle.classList.toggle("show", elapsed >= 4.95 && elapsed < 6.35);
+      }
     } else {
-      fade = Math.min(1, fade + dt * 0.7);
       if (mode === "fly" && flight) {
         const raw = clamp((now - flight.t0) / flight.dur), e = easeFlight(raw);
         const to = flight.to();
@@ -1004,9 +1034,9 @@ export function startGalaxy(): () => void {
     prevPos = cam.pos;
 
     const B = basis(cam);
-    overA += ((mode === "orbit" || (mode === "intro" && now - introStart > INTRO * 0.72) ? 1 : 0) - overA) * (1 - Math.exp(-dt * (mode === "orbit" ? 2.2 : 6)));
+    overA += ((mode === "orbit" ? 1 : 0) - overA) * (1 - Math.exp(-dt * (mode === "orbit" ? 2.2 : 6)));
 
-    render(B, hist, clampK, bloomK, now);
+    render(B, hist, clampK, bloomK, now, stellarLight, fade);
     const ov0 = performance.now();
     drawOverlay(B, tSec);
     ovMs += (performance.now() - ov0 - ovMs) * 0.1;
@@ -1030,20 +1060,11 @@ export function startGalaxy(): () => void {
     resetGpuTiming();
   }, { signal: life.signal });
   resize(last);
-  setMode("intro");
-  setBars(2.39);
-  cam = orbitCam(introFrom.yaw, introFrom.pitch, introFrom.dist);
-  if (!playIntro) {
-    endIntro(true);
-    fade = 0;
-    const i = byId(location.hash.slice(1));
-    if (i >= 0) setTimeout(() => land(i, false), 300);
-  } else {
-    const show = (sel, ms) => setTimeout(() => mode === "intro" && $(sel).classList.add("show"), ms);
-    show("#intro .k", 1200); show("#intro .t", 2700); show("#intro .s", 3800);
-    setTimeout(() => mode === "intro" && $$("#intro > *").forEach((e) => e.classList.remove("show")), 7000);
-    setTimeout(() => $("#fade").classList.add("off"), 60);
-  }
+  cam = orbitCam();
+  setMode(playIntro ? "intro" : "orbit");
+  setBars(playIntro ? 2.39 : 0);
+  $("#fade").classList.add("off");
+  if (initialChapter >= 0) land(initialChapter, false);
   raf = requestAnimationFrame(frame);
 
   return () => {
