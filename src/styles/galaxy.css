@@ -256,7 +256,7 @@ body.reading #panel .chap > * {
 #card, #intro { position: fixed; inset: 0; z-index: 6; display: grid; place-content: center; text-align: center; pointer-events: none; }
 #card { place-content: end center; padding-bottom: calc(var(--bar) + 10vh); }
 #card > *, #intro > * { opacity: 0; filter: blur(8px); transition: opacity 1.4s var(--ease), filter 1.4s var(--ease); }
-#card.show > *, #intro > .show { opacity: 1; filter: blur(0); }
+#card.show > *, #intro.show > * { opacity: 1; filter: blur(0); }
 #card .k { color: var(--amber); margin-bottom: 22px; }
 #card .t, #intro .t {
   font-size: calc(clamp(34px, 6vw, 92px) * var(--d-scale)); line-height: 1.02;
@@ -264,14 +264,21 @@ body.reading #panel .chap > * {
   text-shadow: 0 0 30px rgba(240, 196, 142, 0.2);
 }
 #card .t { transition-delay: 0.3s; }
-#intro { z-index: 9; place-content: end center; padding-bottom: calc(var(--bar) + 7vh); }
-#intro .k { color: var(--ink-3); margin-bottom: 26px; }
-#intro .s { color: var(--ink-2); margin-top: 26px; letter-spacing: 0.36em; }
-#skip { position: fixed; z-index: 10; right: var(--gut); bottom: calc(var(--bar) + 20px); color: var(--ink-4); transition: opacity 0.6s, color 0.3s; }
-#skip:hover { color: var(--ink); }
-body:not(.intro) #skip { opacity: 0; pointer-events: none; }
+#intro {
+  z-index: 9; place-content: end center; padding: 0 22px calc(var(--bar) + 78px);
+  transition: padding-bottom 1.3s var(--ease);
+}
+#intro > * { transition-duration: 0.5s; }
+#intro .s { color: var(--ink-2); margin-top: 12px; letter-spacing: 0.28em; }
+#skip {
+  position: fixed; z-index: 10; right: var(--gut); bottom: calc(var(--bar) + 14px);
+  min-height: 44px; padding: 0 14px; border: 1px solid rgba(240, 196, 142, 0.32); border-radius: 999px;
+  color: var(--ink); background: rgba(8, 8, 10, 0.8); transition: bottom 1.3s var(--ease);
+}
+#skip:hover, #skip:focus-visible { border-color: var(--amber); }
+#skip span { margin-left: 4px; color: var(--amber); }
 
-#fade { position: fixed; inset: 0; z-index: 11; background: #000; pointer-events: none; opacity: 1; transition: opacity 2.8s var(--ease); }
+#fade { position: fixed; inset: 0; z-index: 11; background: #000; pointer-events: none; opacity: 1; }
 #fade.off { opacity: 0; }
 #perf { position: fixed; z-index: 12; right: 12px; top: 50%; transform: translateY(-50%); display: none; padding: 10px 12px; background: rgba(0,0,0,0.72); border: 1px solid var(--hair); border-radius: 8px; color: var(--ink-2); font-size: 10.5px; line-height: 1.7; letter-spacing: 0.04em; text-transform: none; white-space: pre; pointer-events: none; }
 body.perf #perf { display: block; }

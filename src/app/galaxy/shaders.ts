@@ -58,6 +58,7 @@ uniform vec2 uRes;
 uniform vec2 uJit;
 uniform float uTime;
 uniform float uInfallTime;
+uniform vec4 uStellar; // photosphere radius and light, ejecta age (<0 before the shock), Galaxy mix
 uniform vec3 uCam;
 uniform vec3 uRight;
 uniform vec3 uUp;
@@ -177,6 +178,78 @@ vec3 stars(vec3 d) {
   return c;
 }
 
+/* ---- stellar collapse intro ----
+   The visible photosphere cools behind the ejected envelope. The core stays hidden.
+   The radii and time are compressed for the shot, in the same coordinates as the disk. */
+vec3 photosphere(vec3 col, vec3 ro, vec3 rd) {
+  float radius = uStellar.x;
+  float light = uStellar.y;
+  if (light <= 0.0) return col;
+  float closest = -dot(ro, rd);
+  if (closest <= 0.0) return col;
+  float impact = length(ro + rd * closest);
+  float pixel = 2.0 * closest * uTan / uRes.y;
+  float coverage = clamp((radius - impact) / pixel + 0.5, 0.0, 1.0);
+  float halo = exp(-max(impact - radius, 0.0) * 3.5 / radius);
+  col += vec3(1.0, 0.23, 0.055) * light * halo * 0.11;
+  if (coverage <= 0.0) return col;
+
+  float nearHit = closest - sqrt(max(radius * radius - impact * impact, 0.0));
+  vec3 n = normalize(ro + rd * nearHit);
+  float angle = uTime * 0.18;
+  vec3 p = vec3(cos(angle) * n.x + sin(angle) * n.z, n.y, -sin(angle) * n.x + cos(angle) * n.z);
+  vec3 flow = p * 6.0 + vec3(uTime * 0.17, 0.0, -uTime * 0.09);
+  float granules = fbm4(flow + vec3(vnoise(p * 14.0)) * 0.7);
+  float cells = vnoise(p * 46.0 + granules * 1.6);
+  float hot = smoothstep(0.27, 0.77, granules * 0.75 + cells * 0.25);
+  float limb = 0.26 + 0.74 * pow(max(0.0, dot(-rd, n)), 0.48);
+  float heat = light * (0.36 + hot * 1.12) * limb;
+  vec3 surfaceLight = mix(vec3(0.83, 0.08, 0.018), vec3(1.74, 0.94, 0.45), hot) * heat;
+  return mix(col, surfaceLight, coverage);
+}
+
+vec3 ejecta(vec3 col, vec3 ro, vec3 rd) {
+  float age = uStellar.z;
+  if (age <= 0.0 || age >= 1.0) return col;
+
+  // A thick, slightly elongated shell. The chord through the near side sets optical depth,
+  // so the thinner-looking filaments at its edge can glow without a screen-wide flash.
+  vec3 shape = vec3(1.0, 1.19, 0.92);
+  vec3 origin = (ro - vec3(0.55, 0.4, -0.45) * age) * shape;
+  vec3 ray = normalize(rd * shape);
+  float closest = -dot(origin, ray);
+  float impact = length(origin + closest * ray);
+  float outer = 3.5 + 24.0 * age;
+  if (impact >= outer) return col;
+  float inner = outer - (0.58 + 6.2 * age);
+  float outerChord = sqrt(outer * outer - impact * impact);
+  float innerChord = sqrt(max(inner * inner - impact * impact, 0.0));
+  float nearStart = max(0.0, closest - outerChord);
+  float nearEnd = closest - innerChord;
+  float path = nearEnd - nearStart;
+  if (path <= 0.0) return col;
+
+  vec3 p = origin + ray * (nearStart + path * 0.42);
+  vec3 dir = normalize(p);
+  float large = fbm4(dir * 4.0 + vec3(4.0, 0.8, 1.3));
+  float fine = fbm4(dir * 15.0 + large * 2.0 + vec3(0.0, age * 1.5, 0.0));
+  float clumps = smoothstep(0.32, 0.67, large * 0.62 + fine * 0.38);
+  float density = (0.10 + 1.35 * clumps) / (1.0 + 22.0 * age * age);
+  float envelope = smoothstep(0.0, 0.09, age) * (1.0 - smoothstep(0.59, 1.0, age));
+  float opacity = (1.0 - exp(-path * density)) * envelope;
+  float flash = 1.0 - smoothstep(0.09, 0.52, age);
+  vec3 gas = mix(vec3(0.28, 0.038, 0.013), vec3(1.14, 0.45, 0.18), flash);
+  gas *= 0.3 + 0.95 * fine + 0.72 * clumps;
+  return mix(col, gas, opacity);
+}
+
+void writeScene(vec3 col, vec3 ro, vec3 rd) {
+  if (uStellar.w < 1.0 && uStellar.w > 0.0) col = mix(stars(rd), col, uStellar.w);
+  if (uStellar.y > 0.0) col = photosphere(col, ro, rd);
+  if (uStellar.z > 0.0) col = ejecta(col, ro, rd);
+  o = vec4(col * uEnc, 1.0);
+}
+
 /* ---- planets ---- */
 vec3 atmOf(float ty) {
   if (ty < 0.5) return vec3(0.36, 0.62, 1.0);
@@ -255,6 +328,10 @@ void main() {
   vec2 suv = uv - uShift;
   vec3 rd = normalize(uFwd + (suv.x * uRight + suv.y * uUp) * uTan);
   vec3 ro = uCam;
+  if (uStellar.w <= 0.0) {
+    writeScene(stars(rd), ro, rd);
+    return;
+  }
 
   // planets: straight-ray hit (they orbit far enough out that the bend is negligible). Edges are
   // anti-aliased analytically: a ray within half a pixel of a limb takes that share of the planet,
@@ -301,7 +378,7 @@ void main() {
       vec3 bent = normalize(rd - normalize(c0) * al);
       col += trF * stars(normalize(mix(rd, bent, 0.1)));
     }
-    o = vec4(col * uEnc, 1.0);
+    writeScene(col, ro, rd);
     return;
   }
 
@@ -318,7 +395,7 @@ void main() {
     if (tH < jl) { col += hC; tH = 1e9; }
     if (tP < jl) {
       col += cP * shadePlanet(hpP, rd, pP, pI);
-      if (cP > 0.999) { o = vec4(col * uEnc, 1.0); return; }
+      if (cP > 0.999) { writeScene(col, ro, rd); return; }
       tr0 = 1.0 - cP; tP = 1e9;
     }
     vec3 c0 = ro - rd * s0;
@@ -380,7 +457,7 @@ void main() {
     }
   }
   col += glow * vec3(1.0, 0.48, 0.18) * 0.09;
-  o = vec4(col * uEnc, 1.0);
+  writeScene(col, ro, rd);
 }
 `;
 
