@@ -53,8 +53,29 @@ canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 #stage.point { cursor: pointer; }
 #scrim { position: fixed; inset: 0; z-index: 2; pointer-events: none; background: linear-gradient(90deg, #04070bd9, #05080d82 31%, transparent 58%), linear-gradient(0deg, #020406c2, transparent 17%); }
 
+/* The close shot holds until the visitor opens the orbital map. */
+body.opening-framing .map-detail, body:not(.opening-framing) #begin { display: none; }
+body.opening #stage { cursor: default; }
+body.opening-framing #scrim {
+  background: linear-gradient(90deg, #020406ed, #030509b0 32%, transparent 65%);
+}
+body.opening-framing #hero h1 {
+  font-size: clamp(62px, 7.2vw, 112px); line-height: 0.94;
+  letter-spacing: 0.07em; margin: 20px 0 32px;
+}
+@media (orientation: portrait) {
+  body.opening-framing #scrim { background: linear-gradient(0deg, #020406 2%, #020406eb 20%, transparent 63%); }
+  body.opening-framing #hero { top: auto; bottom: max(7vh, env(safe-area-inset-bottom)); transform: none; width: auto; }
+  body.opening-framing #hero h1 { font-size: clamp(48px, min(13vw, 9vh), 86px); margin: 13px 0 23px; }
+}
+@media (orientation: landscape) and (max-height: 620px) {
+  body.opening-framing #hero { top: 50%; bottom: auto; transform: translateY(-50%); }
+  body.opening-framing #hero h1 { font-size: clamp(34px, 10vh, 62px); margin: 12px 0 18px; }
+}
+
 /* ---------------- orbit view ---------------- */
-.orbit-ui { transition: opacity 0.7s var(--ease); }
+.scene-ui, .orbit-ui { transition: opacity 0.7s var(--ease); }
+body:not(.orbit):not(.opening) .scene-ui,
 body:not(.orbit) .orbit-ui { opacity: 0; pointer-events: none; }
 
 #top {

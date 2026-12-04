@@ -57,7 +57,7 @@ The mono read-outs: mission time, the observer's distance and clock rate in the 
 _Avoid_: status bar, debug
 
 **Intro**:
-The cold open, played once per session: the camera pulls back from the edge of the Disk while the name comes up.
+The homepage opens close to the Disk. “Begin the mission” pulls back to Orbit view. The stellar-collapse Intro can also be played at `/?intro`.
 _Avoid_: splash, loader
 
 **Ink**:

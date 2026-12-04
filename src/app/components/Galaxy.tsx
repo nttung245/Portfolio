@@ -12,7 +12,7 @@ export function Galaxy() {
       <canvas id="gl" aria-hidden="true" />
       <canvas id="ov" aria-hidden="true" />
       <div id="stage" aria-hidden="true" />
-      <div id="scrim" className="orbit-ui" aria-hidden="true" />
+      <div id="scrim" className="scene-ui" aria-hidden="true" />
 
       <header id="top" className="orbit-ui">
         <button className="brand display" data-home="">{profile.name}</button>
@@ -28,15 +28,15 @@ export function Galaxy() {
         </nav>
       </header>
 
-      <section id="hero" className="orbit-ui">
-        <p className="eyebrow mono">{profile.role} — {profile.location.split(",")[0]}</p>
+      <section id="hero" className="scene-ui">
+        <p className="eyebrow mono">{profile.role}<span className="map-detail"> — {profile.location.split(",")[0]}</span></p>
         <h1 className="display">
           {profile.name.split(" ")[0]}
           <br />
           {profile.name.split(" ").slice(1).join(" ")}
         </h1>
-        <p className="lede">{galaxy.lede}</p>
-        <dl className="stats">
+        <p className="lede map-detail">{galaxy.lede}</p>
+        <dl className="stats map-detail">
           {heroStats.map((s) => (
             <div key={s.label}>
               <dt className="display tab">{s.value}{s.unit && <small>{s.unit}</small>}</dt>
@@ -44,7 +44,8 @@ export function Galaxy() {
             </div>
           ))}
         </dl>
-        <button className="cta" data-go="profile">Begin the mission <span>→</span></button>
+        <button id="begin" className="cta" type="button">Begin the mission <span aria-hidden="true">→</span></button>
+        <button className="cta map-detail" data-go="profile">View profile <span aria-hidden="true">→</span></button>
       </section>
 
       <nav id="chapters" className="orbit-ui" aria-label="Chapters" />

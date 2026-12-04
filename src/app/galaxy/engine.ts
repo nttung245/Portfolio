@@ -26,12 +26,11 @@ export function startGalaxy(): () => void {
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
-  const session = { get: (k) => { try { return sessionStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch {} } };
 
   const CH = CHAPTERS;
   const byId = (key) => chapterIndex(key);
   const initialChapter = byId(location.hash.slice(1));
-  const playIntro = !reduce && initialChapter < 0 && session.get("ix-intro") !== "1";
+  const playIntro = !reduce && initialChapter < 0 && new URLSearchParams(location.search).has("intro");
 
   /* =================== small vector kit =================== */
   const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -178,6 +177,8 @@ export function startGalaxy(): () => void {
   const stellarTex = playIntro ? bake("fs-bake-stellar", 768, 384) : null;
   const worldTex = bake("fs-bake-world", 1024, 512);
   gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, diskTex.tex);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
   gl.activeTexture(gl.TEXTURE4); gl.bindTexture(gl.TEXTURE_2D, skyTex.tex);
   gl.activeTexture(gl.TEXTURE5); gl.bindTexture(gl.TEXTURE_2D, stellarTex?.tex ?? skyTex.tex);
   gl.activeTexture(gl.TEXTURE6); gl.bindTexture(gl.TEXTURE_2D, worldTex.tex);
@@ -414,6 +415,14 @@ export function startGalaxy(): () => void {
     const fov = FOV_ORBIT + 0.55 * clamp(1 - W / H);
     return { pos: [d * Math.cos(p) * Math.sin(y), d * Math.sin(p), d * Math.cos(p) * Math.cos(y)], look: [0, 0, 0], up: [0, 1, 0], shift, fov, roll: f.r };
   }
+  function openingCam() {
+    const portrait = narrow();
+    const view = orbitCam(0.42, 0.12, portrait ? 28 : 21);
+    view.fov = (portrait ? 39 : 30) * Math.PI / 180;
+    view.shift = [W / H * (portrait ? 0.23 : 0.63), portrait ? 0.34 : 0.06];
+    view.roll = -0.075;
+    return view;
+  }
   function introCamera(elapsed, now) {
     const approach = ramp(0, COLLAPSE_START - 0.36, elapsed);
     const retreat = ramp(COLLAPSE_START + 0.09, INTRO_DURATION, elapsed);
@@ -519,7 +528,8 @@ export function startGalaxy(): () => void {
   }
 
   /* =================== state =================== */
-  let mode = "orbit";            // intro | orbit | fly | landed
+  let mode = "opening";          // opening | intro | orbit | fly | landed
+  let closeShot = 0;             // blends the sparse close-up into the full system
   let flight = null, current = -1, seq = 0, hover = -1, hoverNode = -1;
   let simT = 0, diskT = 0, ts = 1, tsTarget = 1, overA = 0, exposure = 1;
   let cam = null, prevPos = null, camSpeed = 0;
@@ -550,16 +560,20 @@ export function startGalaxy(): () => void {
   });
   const chapterBtns = $$("#chapters button");
   const orbitUi = [...document.querySelectorAll<HTMLElement>(".orbit-ui")];
+  const sceneUi = [...document.querySelectorAll<HTMLElement>(".scene-ui")];
   const landingControls = document.querySelector<HTMLElement>(".bar.bot")!;
   const panel = document.querySelector<HTMLElement>("#panel")!;
   const card = $("#card");
 
   function setMode(m) {
     mode = m;
-    document.body.classList.remove("intro", "orbit", "fly", "landed");
+    document.body.classList.remove("opening", "intro", "orbit", "fly", "landed");
     document.body.classList.add(m);
+    document.body.classList.toggle("opening-framing", m === "opening" || (m === "fly" && flight?.fromOpening));
     skipIntro.hidden = m !== "intro";
     orbitUi.forEach((element) => { element.inert = m !== "orbit"; });
+    sceneUi.forEach((element) => { element.inert = m !== "orbit" && m !== "opening"; });
+    if (m === "orbit") measureHero();
     landingControls.inert = m !== "landed";
     applyBars();
   }
@@ -569,7 +583,7 @@ export function startGalaxy(): () => void {
     const fromAim = flightAim(cam, fromOrbit[1]);
     const initialTurn = wrap(targetAngle - fromOrbit[1]);
     const initialHeading = wrap(flightAim(target, targetAngle).heading - fromAim.heading);
-    flight = { from: cam, fromOrbit, fromAim, to, t0: performance.now(), dur, lift, initialTurn, initialHeading, onEnd };
+    flight = { fromOpening: mode === "opening", from: cam, fromOrbit, fromAim, to, t0: performance.now(), dur, lift, initialTurn, initialHeading, onEnd };
     setMode("fly");
     if (!reduce && Sound.on) Sound.whoosh(dur / 1000, initialTurn / Math.PI);
   }
@@ -609,7 +623,7 @@ export function startGalaxy(): () => void {
   }
 
   function leave(push = true) {
-    if (mode === "orbit" || mode === "intro") return;
+    if (mode === "opening" || mode === "orbit" || mode === "intro" || (mode === "fly" && current < 0)) return;
     const s = ++seq;
     setReading(false);
     card.classList.remove("show");
@@ -617,7 +631,7 @@ export function startGalaxy(): () => void {
     const dur = flightDur(cam, orbitCam(), 3000);
     fly(() => orbitCam(), dur, 1.8, () => setMode("orbit"));
     after(s, reduce ? 0 : dur * 0.62, () => setBars(0));
-    if (push) history.pushState({}, "", location.pathname + location.search);
+    if (push) history.pushState({ orbit: true }, "", location.pathname + location.search);
   }
 
   // Every chapter is built once while the browser is idle (images decoded ahead), so opening one is
@@ -657,7 +671,6 @@ export function startGalaxy(): () => void {
     gl.activeTexture(gl.TEXTURE5);
     gl.bindTexture(gl.TEXTURE_2D, skyTex.tex);
     gl.deleteTexture(stellarTex?.tex ?? null);
-    session.set("ix-intro", "1");
     cam = orbitCam(orb.yaw.x, orb.pitch.x, orb.dist.x, now / 1000);
     histValid = false;
     barRatio = 0;
@@ -665,10 +678,19 @@ export function startGalaxy(): () => void {
   }
 
   /* =================== input =================== */
+  $("#begin").addEventListener("click", () => {
+    if (mode !== "opening") return;
+    history.replaceState({ orbit: true }, "");
+    fly(() => orbitCam(), 3400, 0, () => {
+      setMode("orbit");
+      chapterBtns[0].focus({ preventScroll: true });
+    });
+  }, { signal: life.signal });
   const stage = $("#stage");
   let down = null;
   stage.addEventListener("pointerdown", (e) => {
     if (mode === "intro") { endIntro(); return; }
+    if (mode !== "orbit") return;
     down = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, lt: performance.now(), vx: 0, vy: 0, moved: false };
     stage.setPointerCapture(e.pointerId);
   });
@@ -865,6 +887,7 @@ export function startGalaxy(): () => void {
     gl.uniform1f(p.u("uTime"), diskT);
     gl.uniform1f(p.u("uInfallTime"), reduce ? 0 : diskT);
     gl.uniform4fv(p.u("uStellar"), stellarLight);
+    gl.uniform1f(p.u("uCloseShot"), closeShot);
     gl.uniform3fv(p.u("uCam"), B.pos); gl.uniform3fv(p.u("uRight"), B.right); gl.uniform3fv(p.u("uUp"), B.up); gl.uniform3fv(p.u("uFwd"), B.fwd);
     gl.uniform1f(p.u("uTan"), B.tan);
     gl.uniform2fv(p.u("uShift"), B.shift);
@@ -1044,6 +1067,7 @@ export function startGalaxy(): () => void {
     spring(orb.yaw, orbitT.yaw, 0.55, dt); spring(orb.pitch, orbitT.pitch, 0.55, dt); spring(orb.dist, orbitT.dist, 0.8, dt);
 
     let hist = 0.9, clampK = 1, bloomK = 0.2, expT = 1, fade = 1;
+    closeShot = mode === "opening" ? 1 : 0;
     let stellarLight = ORBIT_LIGHT;
     if (mode === "intro") {
       const elapsed = (now - (introStart ??= now)) / 1000;
@@ -1066,9 +1090,13 @@ export function startGalaxy(): () => void {
     } else {
       if (mode === "fly" && flight) {
         const raw = reduce ? 1 : clamp((now - flight.t0) / flight.dur);
+        // Hold the foreground for the first beat. The map comes into view
+        // during the pullback, with labels enabled only once the camera settles.
+        if (flight.fromOpening) closeShot = 1 - ramp(0.22, 0.94, raw);
         const to = flight.to();
         if (raw < 1) {
-          cam = flightCamera(flight, to, smoother(raw));
+          const progress = flight.fromOpening ? smoother(raw * (0.72 + 0.28 * raw)) : smoother(raw);
+          cam = flightCamera(flight, to, progress);
         } else {
           cam = to;
           const { onEnd } = flight;
@@ -1077,6 +1105,8 @@ export function startGalaxy(): () => void {
           onEnd();
         }
         hist = 0.78; clampK = 0.85; expT = 0.95;
+      } else if (mode === "opening") {
+        cam = openingCam();
       } else if (mode === "landed") {
         cam = landingCam(current);
         hist = 0.9; expT = 0.92;
@@ -1115,9 +1145,10 @@ export function startGalaxy(): () => void {
     resetGpuTiming();
   }, { signal: life.signal });
   resize(last);
-  cam = orbitCam();
+  const startOnMap = initialChapter >= 0 || history.state?.orbit;
+  cam = startOnMap || playIntro ? orbitCam() : openingCam();
   setReading(false);
-  setMode(playIntro ? "intro" : "orbit");
+  setMode(playIntro ? "intro" : startOnMap ? "orbit" : "opening");
   setBars(playIntro ? 2.39 : 0);
   $("#fade").classList.add("off");
   if (initialChapter >= 0) land(initialChapter, false);

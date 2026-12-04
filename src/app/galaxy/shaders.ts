@@ -4,7 +4,7 @@
 //   DOWN/UP bloom: 13-tap downsample, tent upsample
 //   STREAK  a faint anamorphic streak from the brightest light
 //   FINAL   lens fringing, ACES filmic curve, vignette, 24 fps grain
-// Materials are baked once. The stellar map is only needed on the first visit.
+// Materials are baked once. The stellar map is only needed for the collapse sequence.
 
 export const NOISE = `float h13(vec3 p) { p = fract(p * 0.1031); p += dot(p, p.zyx + 31.32); return fract((p.x + p.y) * p.z); }
 float vnoise(vec3 x) {
@@ -30,9 +30,18 @@ in vec2 v; out vec4 o;
 void main() {
   float a = v.x * 6.2831853;
   float r = mix(2.3, 9.8, v.y);
-  vec3 q = vec3(cos(a) * 1.5, sin(a) * 1.5, r * 1.5);
-  vec3 q2 = vec3(cos(a) * 2.2, sin(a) * 2.2, r * 5.0);
-  o = vec4(fbm4(q), vnoise(q2), fbm4(q + vec3(11.3, 7.9, 3.1)), vnoise(q2 + vec3(5.7, 2.3, 9.1)));
+  // Cylindrical coordinates meet at the texture seam. A coarse flow displaces the
+  // finer scales radially, breaking filaments into uneven wakes and hot knots.
+  vec2 around = vec2(cos(a), sin(a));
+  float eddy = fbm4(vec3(around * 3.8, r * 0.85));
+  float lane = r + 0.60 * (eddy - 0.43) + 0.10 * sin(3.0 * a + r);
+  vec3 stream = vec3(around * 11.0, lane * 4.3);
+  float cloud = fbm5(stream + vec3(1.2, 5.6, 3.1));
+  float curl = vnoise(stream * 1.8);
+  float fold = fbm4(vec3(around * 26.0, lane * 14.0 + curl * 2.4));
+  float ridge = 1.0 - smoothstep(0.012, 0.13, abs(fold - 0.48));
+  float grain = vnoise(vec3(around * 67.0, lane * 31.0 + 3.0 * fold));
+  o = vec4(cloud, ridge, eddy, grain);
 }
 `;
 
@@ -111,6 +120,7 @@ uniform vec2 uRes;
 uniform vec2 uJit;
 uniform float uTime;
 uniform float uInfallTime;
+uniform float uCloseShot;
 uniform vec4 uStellar; // photosphere radius and light, ejecta age (<0 before the shock), Galaxy mix
 uniform vec3 uCam;
 uniform vec3 uRight;
@@ -162,7 +172,7 @@ vec3 infallingDust(float r, float angle) {
 }
 
 /* ---- accretion disk ----
-   Turbulence (baked into uDiskTex: angle x radius, two independent layers) advected at Keplerian
+   Turbulence (baked into uDiskTex: angle x radius, coarse clouds and folded filaments) advected at Keplerian
    speed. Each layer is sheared for one period, then re-seeded with a random turn, and the two
    cross-fade, so the flow never smears into fine stripes. Doppler beaming is kept mild, as the film
    did, plus gravitational redshift. */
@@ -174,31 +184,50 @@ vec4 disk(vec3 p, vec3 toEye) {
   float x = (r - DIN) / (DOUT - DIN);
   if (x < 0.0 || x > 1.0) return vec4(dust, 0.0);
   float w = 0.62 * pow(DIN / r, 1.5) / TAU;   // turns per second
-  const float P = 7.0;
+  const float P = 16.0;
   float ph = uTime / P;
   float t1 = fract(ph), t2 = fract(ph + 0.5);
-  float wA = 1.0 - abs(2.0 * t1 - 1.0), wB = 1.0 - wA;
+  float blend = smoothstep(0.0, 1.0, 1.0 - abs(2.0 * t1 - 1.0));
+  // Wind the atlas into trailing spirals before applying the local orbital speed.
+  float spiral = u + 0.32 * log(r / DIN);
   float vv = (r - 2.3) / 7.5;
-  vec4 A = textureLod(uDiskTex, vec2(u + h13(vec3(floor(ph), 1.0, 7.0)) - w * (t1 - 0.5) * P, vv), 0.0);
-  vec4 B = textureLod(uDiskTex, vec2(u + h13(vec3(floor(ph + 0.5), 3.0, 9.0)) - w * (t2 - 0.5) * P, vv), 0.0);
-  float nA = A.r + (A.g - 0.5) * 0.28, nB = B.b + (B.a - 0.5) * 0.28;
-  float n = 0.47 + ((nA - 0.47) * wA + (nB - 0.47) * wB) / sqrt(wA * wA + wB * wB);
-  float rings = 0.83 + 0.17 * sin(r * 11.0 + n * 9.0 + (A.g * wA + B.a * wB) * 3.0);
-  float dens = clamp(0.58 + (n - 0.47) * 1.8, 0.0, 1.35) * rings;
-  float inner = smoothstep(0.0, 0.04, x);
-  float outer = 1.0 - smoothstep(0.28, 1.0, x);
-  float prof = pow(1.0 - x, 2.2);
+  float grazing = max(abs(toEye.y), 0.12);
+  float footprint = 2.0 * uTan * length(uCam - p) / (uRes.y * grazing);
+  float texelsPerRadius = float(textureSize(uDiskTex, 0).y) / 7.5;
+  float lod = max(0.0, log2(footprint * texelsPerRadius));
+  vec4 A = textureLod(uDiskTex, vec2(spiral + h13(vec3(floor(ph), 1.0, 7.0)) - w * (t1 - 0.5) * P, vv), lod);
+  vec4 B = textureLod(uDiskTex, vec2(spiral + h13(vec3(floor(ph + 0.5), 3.0, 9.0)) - w * (t2 - 0.5) * P, vv), lod);
+  vec4 gas = mix(B, A, blend);
+  float cloud = smoothstep(0.32, 0.66, gas.r);
+  float strands = gas.g * (0.24 + 0.76 * cloud);
+  float density = 0.12 + 0.85 * cloud + 0.42 * strands;
+  float inner = smoothstep(0.0, 0.085, x + 0.05 * (gas.b - 0.48));
+  float outer = 1.0 - smoothstep(0.40, 1.0, x + 0.24 * (gas.b - 0.48));
+  float profile = pow(1.0 - x, 1.7);
   vec3 vdir = vec3(-p.z, 0.0, p.x) / r;
-  float beta = 0.3 * sqrt(0.5 / (r - 1.0));
+  float beta = 0.40 * sqrt(0.5 / (r - 1.0));
   float dop = sqrt(1.0 - beta * beta) / (1.0 - beta * dot(vdir, toEye));
   float boost = dop * dop * dop * sqrt(1.0 - 1.0 / r);
-  float I = (0.1 + 4.0 * prof) * inner * outer * dens * boost;
-  vec3 c = mix(vec3(1.0, 0.8, 0.58), vec3(1.0, 0.46, 0.17), smoothstep(0.0, 0.42, x));
-  c = mix(c, vec3(0.55, 0.15, 0.04), smoothstep(0.38, 1.0, x));
-  c = mix(c, c * vec3(0.84, 0.93, 1.14), clamp((dop - 1.0) * 2.0, 0.0, 0.6));
-  c = mix(c, c * vec3(1.1, 0.76, 0.56), clamp((1.0 - dop) * 2.2, 0.0, 0.6));
-  float al = clamp(inner * outer * (0.3 + 0.7 * dens) * (0.55 + 0.6 * prof), 0.0, 0.97);
-  return vec4(c * I + dust, al);
+
+  // A grazing ray sees a thicker column. Emission and transmission use the same
+  // optical depth so gaps let the far side show through the nearer stream.
+  float column = inner * outer * density / (0.28 + 0.72 * abs(toEye.y));
+  float alpha = 1.0 - exp(-1.15 * column);
+  float heat = clamp(profile + 0.25 * (cloud - 0.5) + 0.18 * strands, 0.0, 1.0);
+  vec3 source = mix(vec3(0.48, 0.115, 0.038), vec3(1.0, 0.54, 0.26), heat);
+  source = mix(source, vec3(1.0, 0.90, 0.74), smoothstep(0.56, 1.0, heat));
+  float light = (0.13 + 2.7 * profile) * (0.26 + 0.91 * cloud + 1.22 * strands)
+              * (0.85 + 0.30 * gas.a) * boost;
+  // A cooler skin lies above the emitting midplane. Offset its sample toward the
+  // eye so the near-side wisps slide across the hot material as the camera moves.
+  float height = 0.045 + 0.10 * x;
+  vec2 skinPos = p.xz + toEye.xz * (height / grazing);
+  float skinRadius = length(skinPos);
+  float skinAngle = atan(skinPos.y, skinPos.x) / TAU + 0.22 * log(skinRadius / DIN);
+  vec4 skin = textureLod(uDiskTex, vec2(skinAngle - 0.014 * uTime, (skinRadius - 2.3) / 7.5), lod);
+  float veil = inner * outer * smoothstep(0.46, 0.65, skin.r) * (0.16 + 0.35 * skin.g);
+  vec3 emission = mix(source * light * alpha, vec3(0.25, 0.098, 0.040) * profile, veil);
+  return vec4(emission + dust * 0.42, alpha + (1.0 - alpha) * veil);
 }
 
 /* ---- sky: stars on a cube map (round points at any angle) and a faint galactic band ---- */
@@ -222,6 +251,7 @@ vec3 stars(vec3 d) {
     vec2 id = floor(q);
     float h = h13(vec3(id, face + fl * 7.0));
     float thr = 0.95 + fl * 0.016 - gal * 0.02;
+    thr = mix(thr, 1.0, 0.70 * uCloseShot);
     if (h > thr) {
       vec2 o2 = vec2(h13(vec3(id, face + 11.0)), h13(vec3(id, face + 23.0))) - 0.5;
       vec2 f = q - id - 0.5 - o2 * 0.4;
@@ -233,7 +263,7 @@ vec3 stars(vec3 d) {
     }
   }
   vec4 sky = textureLod(uSkyTex, sphereUV(d), 0.0);
-  return c * sky.a + sky.rgb * 0.1;
+  return c * sky.a + sky.rgb * mix(0.1, 0.035, uCloseShot);
 }
 
 /* ---- stellar collapse intro ----
@@ -347,10 +377,60 @@ vec3 ejecta(vec3 col, vec3 ro, vec3 rd) {
   return col;
 }
 
+// Intersect the small craft only inside its bounding sphere. Distances are in hull
+// units throughout, including inside the individual modules' rotated frames.
+void hullBox(vec3 ro, vec3 rd, vec3 light, vec3 center, vec3 halfSize, vec3 paint,
+             inout float nearest, inout vec3 color) {
+  vec3 inv = mix(vec3(-1.0), vec3(1.0), step(vec3(0.0), rd)) / max(abs(rd), vec3(1e-6));
+  vec3 mid = (center - ro) * inv, span = halfSize * abs(inv);
+  vec3 entry = mid - span, exitFace = mid + span;
+  float t = max(entry.x, max(entry.y, entry.z));
+  if (t <= 0.0 || t >= nearest || t > min(exitFace.x, min(exitFace.y, exitFace.z))) return;
+  nearest = t;
+  vec3 normal = -sign(rd) * step(vec3(t), entry);
+  float lit = max(dot(normal, light), 0.0);
+  float glint = pow(max(dot(reflect(-light, normal), -rd), 0.0), 12.0);
+  color = paint * (vec3(0.020, 0.025, 0.033) + vec3(1.0, 0.75, 0.48) * lit)
+        + vec3(0.70, 0.58, 0.38) * glint * lit;
+}
+
+vec3 spacecraft(vec3 background, vec3 ro, vec3 rd) {
+  const vec3 center = vec3(1.82, 0.75, 7.8);
+  vec3 offset = ro - center;
+  float depth = -dot(offset, rd);
+  vec3 closest = offset + rd * depth;
+  if (depth <= 0.0 || dot(closest, closest) > 0.10) return background;
+
+  vec3 axis = normalize(vec3(0.85, 0.32, -0.41));
+  vec3 side = normalize(cross(vec3(0.38, -0.55, 0.74), axis));
+  mat3 local = transpose(mat3(axis, side, cross(axis, side)));
+  // Start just in front of the bound to retain precision at orbital distances.
+  vec3 eye = local * (closest - 0.34 * rd) / 0.15;
+  vec3 dir = local * rd;
+  vec3 light = local * normalize(-center);
+  vec3 hull = vec3(0.40, 0.37, 0.32), truss = vec3(0.16, 0.19, 0.21);
+  float nearest = 1e6;
+  vec3 color = background;
+  hullBox(eye, dir, light, vec3(0), vec3(0.30, 0.25, 0.38), hull, nearest, color);
+  hullBox(eye, dir, light, vec3(0.35, 0, 0), vec3(1.34, 0.07, 0.08), truss, nearest, color);
+  hullBox(eye, dir, light, vec3(0), vec3(0.07, 0.97, 0.08), truss, nearest, color);
+  hullBox(eye, dir, light, vec3(1.48, 0, 0.10), vec3(0.31, 0.18, 0.16), hull, nearest, color);
+  for (int i = 0; i < 8; i++) {
+    float a = float(i) * TAU / 8.0;
+    mat2 turn = mat2(cos(a), -sin(a), sin(a), cos(a));
+    vec3 e = vec3(turn * eye.xy, eye.z), d = vec3(turn * dir.xy, dir.z);
+    vec3 l = vec3(turn * light.xy, light.z);
+    hullBox(e, d, l, vec3(0.95, 0, 0), vec3(0.18, 0.31, 0.19), hull, nearest, color);
+    hullBox(e, d, l, vec3(0.92, 0.35, 0), vec3(0.08, 0.12, 0.09), truss, nearest, color);
+  }
+  return mix(background, color, smoothstep(0.0, 0.32, uCloseShot));
+}
+
 void writeScene(vec3 col, vec3 ro, vec3 rd) {
   if (uStellar.w < 1.0 && uStellar.w > 0.0) col = mix(stars(rd), col, uStellar.w);
   if (uStellar.y > 0.0) col = photosphere(col, ro, rd);
   if (uStellar.z > 0.0) col = ejecta(col, ro, rd);
+  if (uCloseShot > 0.0) col = spacecraft(col, ro, rd);
   o = vec4(col * uEnc, 1.0);
 }
 
@@ -376,7 +456,7 @@ vec4 rings(vec3 ro, vec3 rd, float pixelAngle, out float t) {
   vec3 oc = ro - pl.xyz;
   float tilt = dot(rd, ringNormal);
   t = 1e9;
-  if (abs(tilt) < 0.001) return vec4(0.0);
+  if (uCloseShot >= 1.0 || abs(tilt) < 0.001) return vec4(0.0);
   float hit = -dot(oc, ringNormal) / tilt;
   if (hit <= 0.0) return vec4(0.0);
   vec3 local = (oc + rd * hit) / pl.w;
@@ -388,6 +468,7 @@ vec4 rings(vec3 ro, vec3 rd, float pixelAngle, out float t) {
   float shadow = axis < 0.0 ? smoothstep(0.78, 1.20, length(local - sun * axis)) : 1.0;
   float density = ringDensity(r, hit * pixelAngle / pl.w);
   float alpha = 1.0 - exp(-density / max(abs(tilt), 0.18));
+  alpha *= 1.0 - uCloseShot;
   vec3 ice = mix(vec3(0.32, 0.24, 0.18), vec3(0.83, 0.77, 0.67), density);
   return vec4(ice * alpha * (0.07 + 0.93 * shadow), alpha);
 }
@@ -511,6 +592,7 @@ void main() {
   float tP = 1e9, cP = 0.0; vec4 pP = vec4(0.0); vec4 pI = vec4(0.0); vec3 hpP = vec3(0.0);
   float tH = 1e9; vec3 hC = vec3(0.0);
   for (int i = 0; i < 7; i++) {
+    if (uCloseShot >= 1.0) break;
     vec4 pl = uPl[i];
     vec3 oc = ro - pl.xyz;
     float b = dot(oc, rd);
@@ -521,7 +603,7 @@ void main() {
     if (cov > 0.0) {
       float t = -b - sqrt(max(pl.w * pl.w - dd * dd, 0.0));
       if (t > 0.0 && t < tP) {
-        tP = t; cP = cov; pP = pl; pI = uPi[i];
+        tP = t; cP = cov * (1.0 - uCloseShot); pP = pl; pI = uPi[i];
         hpP = dd < pl.w ? ro + rd * t : pl.xyz + perp / max(dd, 1e-5) * pl.w;
       }
     }
@@ -529,7 +611,7 @@ void main() {
       float x = (dd - pl.w) / (pl.w * 0.019);
       if (x < 7.0 && -b < tH) {
         float lit = smoothstep(-0.35, 0.6, dot(perp / max(dd, 1e-5), normalize(-pl.xyz)));
-        tH = -b; hC = lin(atmOf(uPi[i].x)) * exp(-x) * lit * 0.7;
+        tH = -b; hC = lin(atmOf(uPi[i].x)) * exp(-x) * lit * 0.7 * (1.0 - uCloseShot);
       }
     }
   }
@@ -602,7 +684,7 @@ void main() {
     float rho = length(pos.xz);
     float xw = clamp((rho - DIN) / (DOUT - DIN), 0.0, 1.0);
     float dd = abs(pos.y) + max(DIN - rho, 0.0) * 0.8 + max(rho - DOUT, 0.0) * 0.5;
-    glow += tr * sl * exp(-dd * 2.4) * (1.0 - xw) * (1.0 - xw);
+    glow += tr * sl * exp(-dd * 3.6) * (1.0 - xw) * (1.0 - xw);
     if (dot(pos, pos) < 1.0 || tr < 0.01) { stop = true; break; }
   }
   if (!stop && dot(pos, pos) < 9.0) stop = true;   // still circling the photon sphere: dark
@@ -624,7 +706,7 @@ void main() {
       col += tr * vec3(1.0, 0.72, 0.45) * 0.3 * ring;
     }
   }
-  col += glow * vec3(1.0, 0.48, 0.18) * 0.09;
+  col += glow * vec3(1.0, 0.48, 0.18) * 0.027;
   writeScene(col, ro, rd);
 }
 `;
