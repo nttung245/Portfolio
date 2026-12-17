@@ -8,14 +8,12 @@ import {
   headlineStat,
   objective,
   objectiveFocus,
-  playground,
-  playgroundWorlds,
   profile,
   skillGroups,
   toolCount,
 } from "../content";
 
-// The seven Chapters, in order, each on its own Planet. `orbit` is the Planet's orbital radius in
+// The Chapters, in order, each on its own Planet. `orbit` is the Planet's orbital radius in
 // Schwarzschild radii (it sets the clock rate shown when you land), `R` its size, `type` its surface
 // in the scene shader, and `phase` where it starts on its orbit.
 export type Chapter = {
@@ -47,7 +45,6 @@ export const CHAPTERS: Chapter[] = [
     id: "profile", num: "I", topic: "Profile", orbit: 11.6, R: 0.56, type: 0, phase: 0.9,
     shot: { altitude: 0.15, horizon: -0.13, bank: -5, lens: 48, accent: "#acd5df" },
     body: () => `
-      <figure class="still"><img src="${galaxy.photo}" alt="${esc(galaxy.photoAlt)}" /></figure>
       <p class="lede">${esc(galaxy.profile)}</p>
       <dl class="facts" style="margin-top:24px">
         ${experiences.map((e, i) => `<div><dt class="mono">${i === 0 ? "Now" : "Also"}</dt><dd>${esc(`${e.role}, ${e.company}`)}</dd></div>`).join("")}
@@ -75,31 +72,14 @@ export const CHAPTERS: Chapter[] = [
       <section class="job">
         <header><h3>${esc(e.company)}</h3><span class="mono tab">${esc(e.period)}</span></header>
         <p class="role mono">${esc(e.role)}</p>
-        <ul>${list(e.highlights)}</ul>
-        ${e.more.length ? `<details class="more"><summary class="mono">More</summary><ul>${list(e.more)}</ul></details>` : ""}
-        <p class="tech mono">${e.tech.map(esc).join(" · ")}</p>
+        ${e.projects.map(project => `
+          <h4>${esc(project.title)}</h4>
+          <p>${esc(project.overview)}</p>
+          <details class="more"><summary class="mono">Technical details</summary><ul>${list(project.details)}</ul></details>
+        `).join("")}
       </section>`,
         )
         .join("")}`,
-  },
-  {
-    id: "playground", num: "IV", topic: "Playground", orbit: 21.1, R: 0.76, type: 3, phase: 2.0,
-    shot: { altitude: 0.18, horizon: -0.19, bank: -10, lens: 53, bearing: 65, heading: 12, accent: "#e9ab89" },
-    body: () => `
-      <p class="lede">${esc(playground.intro)}</p>
-      <div class="worlds">
-        ${playgroundWorlds
-          .map(
-            (w) => `
-        <figure class="world"><div class="ph"><img class="night" src="${w.night}" alt="${esc(w.nightAlt)}" /><img class="day" src="${w.day}" alt="${esc(w.dayAlt)}" /></div>
-          <figcaption><b>${esc(w.name)}</b><span class="mono tab">${w.facts.map(esc).join(" · ")}</span>
-          <a class="live mono" href="${esc(w.live)}" target="_blank" rel="noreferrer">Run it live ↗</a></figcaption></figure>`,
-          )
-          .join("")}
-      </div>
-      <p class="lede" style="font-size:14.5px">${esc(playground.craft)}</p>
-      <div class="links">${out(playground.project.href, `${playground.project.label} on GitHub`, true)}</div>
-      <p class="credits mono">${playground.credits.map(esc).join("<br />")}</p>`,
   },
   {
     id: "skills", num: "V", topic: "Skills", orbit: 24.3, R: 0.72, type: 4, phase: 4.3,
@@ -142,9 +122,9 @@ export const CHAPTERS: Chapter[] = [
 
 // Addresses from earlier versions of the site: the day's Time slots and the old section names.
 const legacy: Record<string, string> = {
-  dawn: "profile", sunrise: "objective", midday: "experience", afternoon: "playground",
+  dawn: "profile", sunrise: "objective", midday: "experience", afternoon: "experience",
   sunset: "skills", dusk: "education", twilight: "contact",
-  about: "objective", playlist: "experience", projects: "playground",
+  about: "objective", playlist: "experience", projects: "experience",
 };
 
 /** The Chapter a hash or path segment points at, or -1 for none. */
