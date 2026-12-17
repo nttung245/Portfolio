@@ -1,29 +1,24 @@
 export const profile = {
   name: "Tung Nguyen",
-  role: "Applied AI Engineer",
+  role: "Forward Deployed Engineer",
   location: "Ho Chi Minh City, Vietnam",
   email: "nguyenthanhtung020405@gmail.com",
   github: "https://github.com/nttung245",
   linkedin: "https://www.linkedin.com/in/nttung245/",
 };
 
-export const roles = ["Full-stack", "AI engineer"];
-
 export const objective = [
-  "IT major focused on software engineering and applied AI. Experienced in building reliable services, integrating APIs, and automating workflows with LLMs.",
-  "Comfortable with system design, data flows, and deployment practices. Seeking software or AI engineering roles where I can deliver production-ready features and measurable impact.",
+  "I study computer networks at VNU-HCM University of Information Technology. At work, I follow the data from a customer’s database or document to the answer an AI assistant gives them.",
+  "I build retrieval tests, measure how quickly updates reach users and check model predictions against the underlying records.",
 ];
 
-// What the objective names as its focus, as chips in the Objective Detail.
 export const objectiveFocus = [
-  "Software engineering",
-  "Applied AI",
-  "Reliable services",
-  "API integration",
-  "LLM workflow automation",
-  "System design",
-  "Data flows",
-  "Deployment",
+  "Design automation",
+  "Vietnamese search",
+  "Retrieval evaluation",
+  "AI agents",
+  "Data integration",
+  "Predictive maintenance",
 ];
 
 export const headlineStat = {
@@ -36,123 +31,106 @@ export const headlineStat = {
 };
 
 export type Experience = {
+  id: string;
   company: string;
   role: string;
   period: string;
-  highlights: string[];
-  more: string[];
-  tech: string[];
+  projects: {
+    title: string;
+    overview: string;
+    details: string[];
+  }[];
 };
 
 export const experiences: Experience[] = [
   {
+    id: "hilab",
     company: "Hilab Technology",
-    role: "AI Engineer",
-    period: "May 2026 – Present",
-    highlights: [
-      "Built and deployed an AI-powered design personalization pipeline automating approximately 48% of daily business orders, covering order ingestion, source resolution, personalization, AI editing, QA, and final design upload.",
-      "Engineered asynchronous batch processing and production reliability with FastAPI, Celery, Redis, PostgreSQL, and Docker, including scheduling, retries, recovery, audit trails, and actionable failure classification.",
-      "Developing a multi-tenant enterprise knowledge and BI platform that unifies warehouse data, internal documents, and knowledge graphs into a conversational interface with traceable sources. This platform is in development.",
+    role: profile.role,
+    period: "July 2025 – Present",
+    projects: [
+      {
+        title: "AI design automation",
+        overview: "Each order starts with an existing design. My pipeline finds the right artwork, applies the customer’s edits and checks the result before upload. If a check is inconclusive, a person reviews the design.",
+        details: [
+          "I tested Qwen-Image-Layered, SAM2, LaMa and diffusion models with LoRA for memory use, latency, layer separation, mask quality and text preservation. The results led me to combine local processing with cloud models.",
+          "I combined Gemini and OpenAI image editing with OCR, region detection and mask-based compositing. Code handles typography so the text stays predictable.",
+          "I used FastAPI, Celery, Redis, PostgreSQL and Docker to schedule batches, retry jobs and recover from failures. Audit trails and error categories help operators decide what to fix.",
+        ],
+      },
+      {
+        title: "Enterprise knowledge platform",
+        overview: "Three tenants use the platform in production to search documents, databases and a knowledge graph. I built the retrieval pipeline and cut median search time for repeated questions from 560 ms to 15 ms.",
+        details: [
+          "I built an OCR and retrieval pipeline that keeps table passages tied to their page or sheet. It combines vector search and BM25 and handles Vietnamese queries with or without accents.",
+          "I cached query embeddings separately for each tenant to speed up repeat searches. On a test set of 24 Vietnamese questions, hybrid search raised recall@5 from 0.79 to 0.88 and nDCG@10 from 0.68 to 0.73.",
+          "I synced PostgreSQL and MongoDB into ClickHouse with a separate partition per tenant. With one-minute polling, the p95 time from a database write to a correct answer was 63 seconds.",
+          "I checked model-generated database descriptions against actual records and let the model abstain. On held-out synthetic databases, the system identified rows to exclude in about 160 of 180 tables, up from 63, with no confidently wrong answers in that test.",
+          "I added personal-data masking, daily spending limits per tenant and cost tracking for cached prompt tokens. The platform uses Go, Python, Next.js, PostgreSQL with pgvector, ClickHouse, FalkorDB and Redis.",
+        ],
+      },
+      {
+        title: "HiAGI · REST API to MCP server generator",
+        overview: "As the main developer on a two-person team, I built a tool that turns a REST API description into a TypeScript MCP server. We demonstrated it with Notion and Reddit, including OAuth and seven Reddit tools.",
+        details: [
+          "Gemini generates an OpenAPI specification from the description. The pipeline validates it with swagger-cli and retries generation up to five times before producing the server.",
+          "I designed a manager that runs each server in a Docker container, records it in MongoDB and issues a JWT. A proxy routes clients to the right container over Streamable HTTP.",
+          "I moved slow container operations onto RabbitMQ queues and built a React chat interface with Socket.IO that returns a ready-to-use Claude configuration.",
+        ],
+      },
     ],
-    more: [
-      "Evaluated self-hosted image AI approaches including Qwen-Image-Layered, SAM2, LaMa, and diffusion/LoRA across VRAM constraints, latency, layer separation, mask fidelity, and text preservation; findings informed a hybrid local/cloud architecture.",
-      "Developed hybrid image-editing workflows using Gemini/OpenAI, deterministic typography, OCR/CV, region detection, and mask-based compositing, with human review for uncertain outputs.",
-      "Contributed to governed routing across semantic metrics, graph traversal, document retrieval, and grounded LLM synthesis, alongside document ingestion, belief memory, tenant isolation, and evaluation.",
-      "Working across a distributed Go/Python/Next.js stack backed by PostgreSQL, ClickHouse, FalkorDB, Elasticsearch, and Redis.",
-    ],
-    tech: ["Python", "FastAPI", "Celery", "Redis", "PostgreSQL", "Docker", "Gemini/OpenAI", "Go", "Next.js", "ClickHouse", "FalkorDB", "Elasticsearch"],
   },
   {
+    id: "research",
     company: "IEC Research Group",
     role: "AI Researcher",
-    period: "2024 – Present",
-    highlights: [
-      "Architected a multi-LLM orchestration layer supporting Google Gemini, Groq, and MetaClaw proxy with LangChain.",
-      "Reduced AI hallucination risk by implementing an auth contamination prevention system.",
-      "Contributed to small-scale multi-agent research projects using AutoGen, Flowise, and CrewAI.",
+    period: "2024 – 2026",
+    projects: [
+      {
+        title: "Aircraft digital twin for predictive maintenance",
+        overview: "In a supervised research project in 2026, I trained a model to estimate remaining engine life. On 100 test engines, the mean absolute error was 11.3 cycles.",
+        details: [
+          "On 100 test engines from NASA C-MAPSS FD001, my GRU model achieved an RMSE of 15.5 cycles, an MAE of 11.3 cycles and an R² of 0.86.",
+          "I built a simulator with multi-leg routes, six alternate airports, weather and landing checks. With a training budget of three million steps each, PPO reached the destination in 28 of 30 evaluation episodes using a stochastic policy. DQN never completed the route.",
+          "I provisioned a GCP VM with Terraform, ran four parallel environments and tracked experiments in MLflow with artifacts in Cloud Storage. I built a FastAPI and Next.js dashboard to replay trained policies.",
+        ],
+      },
+      {
+        title: "GCP security hardening",
+        overview: "On a team of three, I implemented controls from the CIS GCP Foundation Benchmark v4.0.0 in Terraform and wrote a gcloud script to audit six network and VM controls.",
+        details: [
+          "I configured least-privilege service accounts, 90-day KMS key rotation, restricted API keys, VPC Flow Logs and remote Terraform state with locking in Cloud Storage.",
+        ],
+      },
+      {
+        title: "Multi-agent and LLM systems",
+        overview: "I prototyped research workflows with AutoGen, CrewAI and Flowise and built a LangChain interface that switches between Google Gemini, Groq and the MetaClaw proxy.",
+        details: [
+          "I added checks to keep authentication data out of model context and reduce the risk of hallucinations.",
+        ],
+      },
     ],
-    more: [
-      "Explored Airflow and MLflow for ResNet50 model experimentation and workflow management.",
-      "Collaborated with a professor to propose new ideas and improve ongoing research projects.",
-    ],
-    tech: ["MetaClaw", "Docker", "LlamaIndex", "LangChain", "FastAPI", "ChromaDB"],
-  },
-];
-
-export type PlaygroundWorld = {
-  name: string;
-  blurb: string;
-  facts: string[];
-  /** The world running live: Agent Arena's embed mode on the GitHub Pages deploy of my fork. */
-  live: string;
-  day: string;
-  night: string;
-  dayAlt: string;
-  nightAlt: string;
-};
-
-const arena = "https://nttung245.github.io/agent-arena/";
-
-export const playground = {
-  title: "Worlds for AI agents",
-  intro:
-    "Worlds I built for Agent Arena, an open-source playground where LLM agents live on a 3D map and chat. Each one is a single map file on a CC0 model kit I adapted, with its own light, props, and named places the agents can talk about.",
-  project: { label: "Agent Arena", href: "https://github.com/nttung245/agent-arena" },
-  craft:
-    "Baked glow maps into the models so jack-o'-lanterns and the greenhouse light up at night, and gave each kit one shared scale so modular pieces keep their true proportions.",
-  credits: [
-    "Three.js · React Three Fiber · glTF",
-    "Worlds: Kenney Graveyard and Space kits (CC0)",
-    "Characters: J-Toastie · vulture: Poly by Google (CC BY 3.0)",
-  ],
-};
-
-export const playgroundWorlds: PlaygroundWorld[] = [
-  {
-    name: "Halloween",
-    blurb:
-      "A haunted hollow: an iron-fenced graveyard and mausoleum, a pumpkin patch of jack-o'-lanterns, and a cauldron on a campfire, with a ghost, a skeleton, a zombie and a vampire on the loose.",
-    facts: ["135 props", "19 lights", "5 places"],
-    live: `${arena}?embed&map=halloween&time=cycle`,
-    day: new URL("../../playground/halloween-day.webp", import.meta.url).href,
-    night: new URL("../../playground/halloween-night.webp", import.meta.url).href,
-    dayAlt: "The Halloween world by day: a graveyard with a mausoleum, a pumpkin patch and crooked pines under a dusky purple sky.",
-    nightAlt: "The Halloween world at night: jack-o'-lanterns, lanterns, fire baskets and a ghost glowing in the dark.",
-  },
-  {
-    name: "Mars",
-    blurb:
-      "A red-planet base: hab and greenhouse domes, a rocket on its launch pad, a solar field and impact craters, with astronauts at work and something small and green by the biggest crater.",
-    facts: ["77 props", "11 lights", "5 places"],
-    live: `${arena}?embed&map=red_planet&time=cycle`,
-    day: new URL("../../playground/mars-day.webp", import.meta.url).href,
-    night: new URL("../../playground/mars-night.webp", import.meta.url).href,
-    dayAlt: "The Mars world by day: white domes, a rocket beside its gantry, solar panels and craters on rust-red ground.",
-    nightAlt: "The Mars world at night: the greenhouse dome glowing pink, blue beacons around the floodlit rocket pad.",
   },
 ];
 
 export const skillGroups = [
-  { name: "Languages", items: ["Python", "TypeScript", "JavaScript", "Go", "Rust", "SQL", "Bash", "C++"] },
-  { name: "AI · LLM", items: ["LangChain", "LlamaIndex", "Gemini / OpenAI", "AutoGen", "CrewAI", "ChromaDB"] },
-  { name: "Web", items: ["React", "Next.js", "Node.js", "Express", "FastAPI", "Celery", "gRPC", "Vite", "Tailwind"] },
-  { name: "Data", items: ["PostgreSQL", "Redis", "ClickHouse", "Elasticsearch", "FalkorDB"] },
-  { name: "Infra", items: ["Docker", "Docker Compose", "Airflow", "MLflow", "Grafana", "GitHub Actions", "Jenkins", "AWS", "GCP", "System design"] },
+  { name: "Programming", items: ["Python", "TypeScript", "Go", "SQL", "Bash", "C++"] },
+  { name: "AI & LLM", items: ["LLM agents", "MCP", "RAG and hybrid search", "retrieval evaluation", "LangChain", "PyTorch", "Stable-Baselines3"] },
+  { name: "Backend & data", items: ["FastAPI", "Next.js", "Express", "PostgreSQL/pgvector", "ClickHouse", "Redis", "MongoDB", "Celery", "RabbitMQ"] },
+  { name: "Infrastructure & MLOps", items: ["Docker", "Terraform", "GCP", "AWS", "GitHub Actions", "GitLab CI", "Airflow", "MLflow"] },
 ];
 
 export const education = {
   school: "VNU-HCM University of Information Technology",
   short: "UIT",
   degree: "Computer Network and Data Communication",
-  period: "2023 – 2027",
-  gpa: "3.5 / 4",
+  period: "2023 – 2027 (expected)",
+  gpa: "8.4/10",
+  english: "IELTS 6.5",
 };
 
 export const certifications = [
-  { name: "Machine Learning in Production", ring: "Machine Learning in Production · 2026", year: "2026" },
-  { name: "AWS Cloud Technical Essentials", ring: "AWS Cloud Technical Essentials · 2025", year: "2025" },
-  { name: "IBM AI Engineering with Python, PyTorch & TensorFlow", ring: "IBM AI Engineering · 2024", year: "2024" },
-  { name: "IELTS 6.5", ring: "IELTS 6.5", year: "2023 – 2025" },
+  { name: "IBM AI Engineering with Python, PyTorch & TensorFlow", year: "2024" },
 ];
 
 function composeUrl(base: string, params: Record<string, string>) {
@@ -176,16 +154,14 @@ export const composeLinks = [
 
 export const contact = {
   title: "Let's talk.",
-  note: "Seeking software or AI engineering roles where I can ship production-ready features.",
+  note: "Get in touch about forward deployed engineering, applied AI or research collaborations.",
 };
 
-// The galaxy's own lines: the opening copy, the Profile chapter and its photo.
+// The galaxy's own lines: the opening copy, the Profile chapter.
 export const galaxy = {
-  lede: "Software engineering and applied AI: reliable services, API integrations, and workflows automated with LLMs.",
+  lede: "Design automation, Vietnamese search and AI agents.",
   profile:
-    "Applied AI Engineer in Ho Chi Minh City. I build services that stay up, wire APIs together, and hand the repetitive parts of a workflow to LLMs.",
-  photo: new URL("../../my_picture/profile.webp", import.meta.url).href,
-  photoAlt: "Tung Nguyen from behind, looking out to sea",
+    "Forward Deployed Engineer in Ho Chi Minh City. I build AI tools for product design and enterprise search.",
   skillsNote: "tools — the same ones drifting round the outer orbits.",
 };
 
