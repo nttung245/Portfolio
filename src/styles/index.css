@@ -156,8 +156,8 @@ dt { font: 500 15px/1.7 var(--sans); letter-spacing: -.02em; }
   @keyframes rule { from { transform: scaleX(0); background: var(--accent-bright); } }
   @keyframes settle { from { translate: 0 16px; opacity: .4; } }
 }
-.paused :is(.leaves, .leaf, .fall, .sway, .tumble, .waveform i) { animation-play-state: paused; }
-.paused *:not(.leaves, .leaf, .hang, .fall, .sway, .tumble, .waveform i), .paused *::before, .paused *::after, .paused details::details-content {
+.paused :is(.fall, .sway, .tumble, .waveform i) { animation-play-state: paused; }
+.paused *:not(.fall, .sway, .tumble, .waveform i), .paused *::before, .paused *::after, .paused details::details-content {
   animation: none !important;
   transition: none !important;
 }

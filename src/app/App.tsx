@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Arrow, Cover, Navigation } from "./components/Cover";
 import {
   certifications, composeLinks, contact, education, objective, profile,
@@ -60,6 +60,7 @@ function Contact() {
 export default function App() {
   const [paused, setPaused] = useState(false);
   const [shake, setShake] = useState<Shake>();
+  const canopy = useRef<HTMLDivElement>(null);
   const onShake = useCallback((x: number, y: number) => setShake({ x, y }), []);
 
   useEffect(() => {
@@ -71,10 +72,10 @@ export default function App() {
   return (
     <div className={paused ? "paused" : undefined}>
       <div className="guides" aria-hidden="true"><i /><i /><i /><i /><i /></div>
-      <FallingLeaves paused={paused} shake={shake} />
+      <FallingLeaves canopy={canopy} paused={paused} shake={shake} />
       <Navigation />
       <main>
-        <Cover paused={paused} onToggle={() => setPaused(value => !value)} onShake={onShake} />
+        <Cover canopy={canopy} paused={paused} onToggle={() => setPaused(value => !value)} onShake={onShake} />
         <div className="sections">
           <MarginLines />
           <Work paused={paused} />

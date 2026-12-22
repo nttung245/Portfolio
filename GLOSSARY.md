@@ -1,13 +1,13 @@
 # The Maple Portfolio
 
-Tung Nguyen's portfolio as one scrolling page on off-white paper: a Cover with a maple Branch in autumn colours, and leaves that fall now and then, then the work, the person and how to get in touch (ADR 0009).
+Tung Nguyen's portfolio as one scrolling page on off-white paper: a Cover under a maple Canopy in autumn colours, and leaves that fall now and then, then the work, the person and how to get in touch (ADR 0009).
 
 ## Language
 
 ### The page
 
 **Cover**:
-The first screen: who Tung is, in a headline and two paragraphs, beside the Branch.
+The first screen: who Tung is, in a headline and two paragraphs, under the Canopy.
 _Avoid_: hero, home page, Orbit view
 
 **Section**:
@@ -40,16 +40,24 @@ _Avoid_: logo, icon
 
 ### The drawing
 
-**Branch**:
-The twig that reaches into the Cover from the right, with four large maple leaves in red, gold and green. It sways, and leans with the pointer.
-_Avoid_: tree, illustration, hero image
+**Canopy**:
+The maple foliage that reaches in from the right to about the middle of the Cover, like half a vault over the text. The tree it belongs to is never seen.
+_Avoid_: tree, Branch, illustration, hero image
+
+**Limb**:
+A thick branch of the Canopy. Limbs never move; the twigs and leaves on them do.
+_Avoid_: trunk, bough
+
+**Rustle**:
+The constant small motion of the Canopy: each leaf turns on its stalk and thin twigs give way a little, stronger as a gust passes or the pointer moves through.
+_Avoid_: sway, wind effect
 
 **Shake**:
-What happens when the visitor presses a leaf on the Branch: it swings, and three Falling leaves come loose.
+What happens when the visitor presses the Canopy: the leaves around that point Rustle hard, and three Falling leaves come loose.
 _Avoid_: click effect, Ripple
 
 **Falling leaves**:
-The occasional small leaf that comes loose and falls behind the whole page, at a random place and moment. There are at most three at once, unless the visitor Shakes the Branch.
+The occasional leaf that comes loose from the Canopy at a random place and moment, and falls behind the whole page. Below the Cover, where the Canopy is out of view, it comes from above. There are at most three at once, unless the visitor Shakes the Canopy.
 _Avoid_: particles, confetti
 
 **Margin lines**:
