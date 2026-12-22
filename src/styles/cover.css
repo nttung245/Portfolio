@@ -131,42 +131,43 @@ h1 {
   min-height: clamp(226px, 30svh, 380px);
   margin-top: clamp(16px, 3vh, 50px);
 }
-/* The branch hangs into the Cover from the right. The text always stays above it. */
-.branch {
+/* The canopy reaches in from the right, over the text. Its top runs off the page. */
+.canopy {
+  --width: min(56vw, 71vw - 216px, 96svh, 1260px);
   position: absolute;
-  top: 17svh;
-  right: 0;
-  width: min(45vw, 82svh);
-  aspect-ratio: 1;
+  top: calc(var(--width) * -.21);
+  right: calc(var(--width) * -.02);
+  width: var(--width);
+  aspect-ratio: 1500 / 1410;
   pointer-events: none;
-  --lean: 0;
 }
-.leaves { position: absolute; inset: 0; animation: descend 1.4s cubic-bezier(.1,.65,.28,1) both; transform-origin: 100% 0; }
-.twig { position: absolute; inset: 0; overflow: visible; }
-.hang {
+.canopy :is(img, canvas) {
   position: absolute;
-  transform: rotate(calc(var(--lean) * var(--give) * -5deg));
-  transition: transform 1.3s cubic-bezier(.2,.7,.2,1);
-}
-.leaf {
-  display: block;
+  inset: 0;
   width: 100%;
-  height: auto;
+  height: 100%;
   max-width: none;
-  transform: rotate(var(--angle));
-  filter: drop-shadow(0 12px 14px #6b2f1430);
-  animation: hang ease-in-out infinite alternate;
+  user-select: none;
+  animation: arrive 1.2s ease-out both;
+}
+.press {
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(7% 26%, 25% 10%, 60% 0, 100% 0, 100% 94%, 84% 96%, 74% 84%, 64% 68%, 57% 50%, 54% 38%, 10% 37%);
   pointer-events: auto;
   cursor: grab;
-  user-select: none;
 }
-@keyframes descend {
-  from { opacity: 0; transform: rotate(-9deg) translateY(-5%); }
+/* Sun through the leaves: a warm haze, and soft rays that slant down to the left. */
+.sunlight {
+  position: absolute;
+  inset: 0 0 -34% -62%;
+  background:
+    radial-gradient(34% 30% at 70% 24%, #ffd98a70, #ffe3a930 55%, transparent),
+    conic-gradient(from 176deg at 78% -6%, transparent, #ffd27f26 5deg, #ffd27f0d 9deg, #ffcf7a3b 16deg, #ffd27f12 22deg, #ffd27f30 27deg, #ffd27f0a 33deg, #ffcf7a33 41deg, #ffd27f0d 48deg, #ffd27f1f 54deg, transparent 63deg);
+  mask-image: linear-gradient(200deg, black 22%, transparent 78%), linear-gradient(transparent, black 24%);
+  mask-composite: intersect;
 }
-@keyframes hang {
-  from { transform: rotate(calc(var(--angle) - var(--swing))) scaleX(.97); }
-  to { transform: rotate(calc(var(--angle) + var(--swing))); }
-}
+@keyframes arrive { from { opacity: 0; } }
 /* Loose leaves fall behind the whole page. Three transforms, one element each. */
 .falling {
   position: fixed;
@@ -175,7 +176,7 @@ h1 {
   overflow: clip;
   pointer-events: none;
 }
-.fall { position: absolute; top: 0; animation: fall var(--fall) linear both; }
+.fall { position: absolute; top: 0; animation: fall var(--fall) linear both, appear .9s both; }
 .sway { animation: sway var(--sway-time) ease-in-out infinite alternate; }
 .tumble { display: block; width: 100%; height: auto; animation: tumble var(--fall) linear both; }
 @keyframes fall {
@@ -183,13 +184,14 @@ h1 {
   to { transform: translate(var(--drift), calc(100vh + 100px)); }
 }
 @keyframes sway {
-  from { transform: translateX(calc(var(--sway) * -1)) rotate(-14deg) scaleX(.35); }
+  from { transform: translateX(calc(var(--sway) * -1)) rotate(-14deg); }
   to { transform: translateX(var(--sway)) rotate(14deg); }
 }
 @keyframes tumble {
-  from { transform: rotate(var(--from)); }
-  to { transform: rotate(calc(var(--from) + var(--turn))); }
+  from { transform: perspective(300px) rotate3d(var(--axis), var(--from)); }
+  to { transform: perspective(300px) rotate3d(var(--axis), calc(var(--from) + var(--turn))); }
 }
+@keyframes appear { from { opacity: 0; } }
 .controls {
   position: absolute;
   bottom: 18px;
@@ -210,10 +212,10 @@ h1 {
 .motion span { height: 12px; width: 8px; border-inline: 2px solid; }
 .motion[aria-pressed="false"] span { border: 6px solid transparent; border-left: 9px solid; border-right: 0; }
 
-/* No room beside the text: the branch hangs below it instead. */
+/* No room over the text: the whole canopy, with its round top, reaches in below it instead. */
 @media (max-width: 1240px) {
-  .branch { top: auto; bottom: 14px; width: min(72vw, 52svh); }
-  .drawing { min-height: min(66vw, 48svh); }
+  .canopy { --width: min(84vw, 78svh); top: auto; bottom: 0; }
+  .drawing { min-height: calc(min(84vw, 78svh) * .94); }
 }
 @media (max-width: 740px) {
   .guides i:nth-child(2), .guides i:nth-child(3), .guides i:nth-child(4) { display: none; }
@@ -245,8 +247,8 @@ h1 {
   .rail nav a:not(.resume) { line-height: 2.25; width: 100%; font-size: 19px; }
   .rail .resume { min-height: 38px; }
   h1 { font-size: clamp(30px, 7.8vw, 38px); text-wrap: pretty; }
-  .branch { width: min(86vw, 52svh); }
-  .drawing { min-height: min(80vw, 48svh); margin-top: 10px; }
+  .canopy { --width: min(108vw, 66svh); }
+  .drawing { min-height: calc(min(108vw, 66svh) * .94); margin-top: 10px; }
   .controls { bottom: 6px; }
   .controls button { width: 42px; height: 42px; }
 }

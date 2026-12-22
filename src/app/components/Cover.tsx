@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { headlineStat, profile } from "../content";
-import { Branch } from "./Branch";
+import { Canopy } from "./Canopy";
 
 const resume = new URL("../../../my_picture/NguyenThanhTung_resume.pdf", import.meta.url).href;
 const navigation = [
@@ -113,12 +113,17 @@ function Sound() {
   );
 }
 
-type CoverProps = { paused: boolean; onToggle: () => void; onShake: (x: number, y: number) => void };
+type CoverProps = {
+  canopy: RefObject<HTMLDivElement | null>;
+  paused: boolean;
+  onToggle: () => void;
+  onShake: (x: number, y: number) => void;
+};
 
-export function Cover({ paused, onToggle, onShake }: CoverProps) {
+export function Cover({ canopy, paused, onToggle, onShake }: CoverProps) {
   return (
     <section id="home">
-      <Branch paused={paused} onShake={onShake} />
+      <Canopy canopy={canopy} paused={paused} onShake={onShake} />
       <div className="intro">
         <h1>I’m <a href="#profile">{profile.name}</a>, a {profile.role} in Ho Chi Minh City.</h1>
         <p>At <a href="#experience">Hilab Technology</a>, I built an AI pipeline that personalizes artwork for about {headlineStat.value}% of daily orders. I also co-built a search platform where teams ask questions in Vietnamese and trace answers back to company records.</p>

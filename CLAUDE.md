@@ -16,9 +16,9 @@ Pushing a branch makes a Vercel preview; merging to `main` deploys production.
 
 ## Current design
 
-The live page is the maple portfolio (PR #14): one scrolling page with a maple branch in autumn colours and leaves that fall now and then. It is `main.tsx` → `App.tsx` → `components/{Cover,Branch,FallingLeaves,MarginLines,Work}.tsx`, with the Work figures in `components/figures/`. `index.css` styles it and imports `tailwind.css`, `cover.css` and `figures.css`.
+The live page is the maple portfolio (PR #14): one scrolling page under a maple canopy in autumn colours, with leaves that fall now and then. It is `main.tsx` → `App.tsx` → `components/{Cover,Canopy,FallingLeaves,MarginLines,Work}.tsx`, with the Work figures in `components/figures/`. `index.css` styles it and imports `tailwind.css`, `cover.css` and `figures.css`.
 
-`GLOSSARY.md` names the parts of the page (Cover, Rail, Branch, Margin lines, Guides, Paused and others); use those words in code and conversation. ADR 0009 in `docs/adr/` is the current design. ADRs 0001 to 0008 are superseded and describe designs whose code is gone.
+`GLOSSARY.md` names the parts of the page (Cover, Rail, Canopy, Limb, Rustle, Margin lines, Guides, Paused and others); use those words in code and conversation. ADR 0009 in `docs/adr/` is the current design. ADRs 0001 to 0008 are superseded and describe designs whose code is gone.
 
 ## Architecture
 
@@ -38,13 +38,13 @@ The live page is the maple portfolio (PR #14): one scrolling page with a maple b
 
 **Styles.** Styling is plain CSS in `index.css`, `cover.css` and `figures.css`; Tailwind supplies its reset and `sr-only`. These rules are unlayered, so they beat a Tailwind utility that sets the same property, whatever the specificity.
 
-**Type and colour.** Body text is Georgia, headings and controls are Inter, and dates are IBM Plex Mono. The accent has two strengths in `index.css`: `--accent` (coral red) is dark enough for small text, and `--accent-bright` (orange) is for bars, chart lines and other marks. It fails as a text colour on Paper. Some files repeat colours because they cannot read the variables: `public/maple.svg`, `MarginLines.tsx`, the HiAGI diagrams (sources and exports), the tint in `Artwork.tsx`, and the leaf palettes in `scripts/draw-leaves.py`. The link preview shows them too. `theme-color` in `index.html` repeats `--paper`.
+**Type and colour.** Body text is Georgia, headings and controls are Inter, and dates are IBM Plex Mono. The accent has two strengths in `index.css`: `--accent` (coral red) is dark enough for small text, and `--accent-bright` (orange) is for bars, chart lines and other marks. It fails as a text colour on Paper. Some files repeat colours because they cannot read the variables: `public/maple.svg`, `MarginLines.tsx`, the HiAGI diagrams (sources and exports), the tint in `Artwork.tsx`, and the leaf palettes in `scripts/draw-canopy.py`. The link preview shows them too. `theme-color` in `index.html` repeats `--paper`.
 
 **Motion.**
-- `Branch.tsx` hangs four leaf pictures from their stem ends. Three transforms sit on three elements: `.leaves` (entrance), `.hang` (leaning with the pointer, and the shake when a leaf is pressed) and `.leaf` (the looping sway). Keep them separate, or one overwrites another. No script runs per frame.
-- `FallingLeaves.tsx` starts a leaf on a random timer, or three when the branch is shaken (`App.tsx` passes the shake along). CSS moves it, again with one transform per element (`.fall`, `.sway`, `.tumble`).
-- `play-state` in CSS does not reach the shake and the lean, so `Branch.tsx` pauses those itself.
+- `rustle.ts` draws the canopy leaf by leaf in WebGL 2, and is the only script that runs per frame. Limbs stay still by design; only leaves and thin twigs move. `Canopy.tsx` starts it, stops it while Paused or scrolled out of view, and shows `still.avif` instead under reduced motion or when WebGL fails.
+- `rustle.ts` and `still.avif` must look alike. Leaf tints, bark colours and the flood of sunlight are written in both `rustle.ts` and `scripts/draw-canopy.py`, as are the grid size, the leaf sheet's rows and columns, and the 12-byte layout of `leaves.bin`.
+- `FallingLeaves.tsx` starts a leaf on a random timer, or three when the canopy is pressed (`App.tsx` passes the shake along). `loosePoint` in `Canopy.tsx` picks where it leaves the canopy. CSS moves it, with one transform per element (`.fall`, `.sway`, `.tumble`).
 - The pause button puts `.paused` on the root. That rule in `index.css` freezes the listed looping animations and removes every other one. Add a new loop to both of its selector lists, or it will jump to its unanimated state on pause.
 - Scroll-driven animations sit inside `@supports (animation-timeline: view())`, so browsers without it show the finished state.
 
-**Assets.** `public/maple.svg` is the favicon and the logo. The leaf pictures in `src/assets/leaves/` come from `uv run scripts/draw-leaves.py src/assets/leaves` (about 20 seconds; `--draft` for a quick look). If a leaf's `bend` changes there, its stem end moves, so update `ends` in `Branch.tsx`. The résumé is `my_picture/NguyenThanhTung_resume.pdf`, imported in `Cover.tsx`. The link preview is `public/portfolio-lines.jpg`, named by its full production URL in `index.html`. The page does not use `music/`, `portfolio-assets/`, `abdul-reference.html`, `public/portfolio-preview.jpg` or the images in `my_picture/`.
+**Assets.** `public/maple.svg` is the favicon and the logo. Everything in `src/assets/canopy/` comes from `uv run scripts/draw-canopy.py src/assets/canopy` (about 35 seconds; `--draft` for a quick look). `TOP`, `UNDER`, `LIMBS` and `SPRAYS` there set the canopy's shape. Its lower edge is kept high up to `x = .55`, because the text lies below it on wide screens. The résumé is `my_picture/NguyenThanhTung_resume.pdf`, imported in `Cover.tsx`. The link preview is `public/portfolio-lines.jpg`, named by its full production URL in `index.html`. The page does not use `music/`, `portfolio-assets/`, `abdul-reference.html`, `public/portfolio-preview.jpg` or the images in `my_picture/`.
