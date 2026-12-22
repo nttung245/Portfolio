@@ -1,4 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="#123bfd">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" fill="url(#turning)">
+  <radialGradient id="turning" gradientUnits="userSpaceOnUse" cx="49" cy="74" r="72">
+    <stop stop-color="#f5b04a"/>
+    <stop offset=".45" stop-color="#ee7f38"/>
+    <stop offset="1" stop-color="#dc3f35"/>
+  </radialGradient>
   <path id="leaf" fill-rule="evenodd" d="
     M50 1 Q55 13 63 23 L58 22 Q57 30 59 36
     L76 16 75 24 Q83 23 92 18 Q86 29 82 42 L90 40 71 55

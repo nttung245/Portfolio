@@ -1,10 +1,12 @@
 @import './tailwind.css';
 @import './cover.css';
+@import './figures.css';
 
 :root {
   --paper: #fafaf8;
   --ink: #161615;
-  --accent: #123bfd;
+  --accent: #cf3f2a;
+  --accent-bright: #e66a2e;
   --rule: #d6d6d1;
   --sans: "Inter Variable", Arial, sans-serif;
   --mono: "IBM Plex Mono", monospace;
@@ -21,7 +23,7 @@
   scroll-padding-top: var(--top);
 }
 
-::selection { background: #d4deff; }
+::selection { background: #ffe0ad; }
 a, button, summary { cursor: pointer; transition: color .22s, background .22s, border-color .22s; }
 a:hover, summary:hover, button:hover { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
@@ -55,23 +57,25 @@ h3 { font-size: clamp(21px, 1.7vw, 27px); letter-spacing: -.04em; }
 .period { color: #50504d; font: 400 13px/1.7 var(--mono); white-space: nowrap; }
 .job, #skills, #education { position: relative; padding-block: 24px 48px; }
 .job-role { font: 450 15px/1.5 var(--sans); letter-spacing: -.02em; margin-top: 5px; }
-.project { max-width: 36em; margin-top: 28px; position: relative; }
+.project { margin-top: 28px; position: relative; }
+.project > :is(h4, p, details) { max-width: 36em; }
 .project::before {
   content: "";
   position: absolute;
   inset: .23em auto .65em -16px;
   width: 2px;
-  background: var(--accent);
+  background: var(--accent-bright);
   transform-origin: top;
   transform: scaleY(0);
   transition: transform .5s cubic-bezier(.18,.7,.22,1);
 }
-.project:has(details[open])::before { transform: scaleY(1); }
-.project:has(details[open]) summary { color: var(--accent); }
+.project:has(> details[open])::before { transform: scaleY(1); }
+.project > details[open] summary { color: var(--accent); }
+.project + .project:has(.figure) { margin-top: 72px; }
 .project h4 { font: 550 1em/1.4 var(--sans); letter-spacing: -.025em; margin-bottom: 7px; }
-.project ul { margin: 6px 0 16px; }
-.project li + li, #objective p + p { margin-top: 12px; }
-summary, .links, .back { font: 460 15px/1.5 var(--sans); letter-spacing: -.015em; }
+.project .technical ul { margin: 6px 0 16px; }
+.project .technical li + li, #objective p + p { margin-top: 12px; }
+summary, .links, .back, .code { font: 460 15px/1.5 var(--sans); letter-spacing: -.015em; }
 summary { width: fit-content; padding: 10px 0; list-style: none; }
 summary::-webkit-details-marker { display: none; }
 summary::before {
@@ -112,9 +116,8 @@ dt { font: 500 15px/1.7 var(--sans); letter-spacing: -.02em; }
   height: calc(100% - 18vh);
   pointer-events: none;
   fill: none;
-  stroke: var(--accent);
-  stroke-width: .8;
-  opacity: .48;
+  stroke-width: .9;
+  opacity: .6;
   mask-image: linear-gradient(transparent, black 8%, black 90%, transparent);
 }
 :is(.job, #skills, #education)::before {
@@ -150,11 +153,11 @@ dt { font: 500 15px/1.7 var(--sans); letter-spacing: -.02em; }
   }
   @keyframes ink-in { from { translate: -8px 0; opacity: .45; } }
   @keyframes trace { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
-  @keyframes rule { from { transform: scaleX(0); background: var(--accent); } }
+  @keyframes rule { from { transform: scaleX(0); background: var(--accent-bright); } }
   @keyframes settle { from { translate: 0 16px; opacity: .4; } }
 }
-.paused :is(.leaves, .leaf, .waveform i) { animation-play-state: paused; }
-.paused *:not(.leaves, .leaf, .waveform i), .paused *::before, .paused *::after, .paused details::details-content {
+.paused :is(.leaves, .leaf, .fall, .sway, .tumble, .waveform i) { animation-play-state: paused; }
+.paused *:not(.leaves, .leaf, .hang, .fall, .sway, .tumble, .waveform i), .paused *::before, .paused *::after, .paused details::details-content {
   animation: none !important;
   transition: none !important;
 }

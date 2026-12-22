@@ -1,5 +1,7 @@
 # The portfolio is a star system around a black hole, shot like a film
 
+Superseded by ADR 0009: the star system gave way to one scrolling page with maple leaves, and its code is gone.
+
 This replaces ADRs 0004 to 0007: the Switcher, the iOS language with its Weather Skies, the handwritten Hero lines and the Sky blending are gone. The page is one Galaxy, laid out like the openrouter.ai homepage: seven Planets, one per Chapter, on tilted orbits around a black hole, with the skills as sprays of dots on the outer orbits. It is shot like Interstellar: a lensed accretion disk, letterbox bars whenever the camera travels, a title card for each Chapter, film grain, a camera that floats instead of sitting still, and a score that the visitor can turn on. Clicking a Planet flies the camera down to just above its surface, the black hole rising over the horizon, and the Chapter reads on the left of that shot.
 
 We chose it because the owner asked for a galaxy like OpenRouter's, cinematic like Interstellar, "as real as possible", and for it to hold a smooth 60 fps. Those last two pull against each other, so most of the decisions below are about doing the real thing cheaply.

@@ -12,23 +12,11 @@ export const objective = [
   "I build retrieval tests, measure how quickly updates reach users and check model predictions against the underlying records.",
 ];
 
-export const objectiveFocus = [
-  "Design automation",
-  "Vietnamese search",
-  "Retrieval evaluation",
-  "AI agents",
-  "Data integration",
-  "Predictive maintenance",
-];
-
 export const headlineStat = {
   value: 48,
-  // On the Experience Card, under the ring.
-  unit: "of daily orders",
-  headline: "Automated by the AI design pipeline I built and deployed at Hilab.",
-  caption:
-    "Roughly this share of Hilab's daily business orders is now automated by the AI design-personalization pipeline I built and deployed.",
 };
+
+export type Figure = "artwork" | "ask" | "diagram" | "flight";
 
 export type Experience = {
   id: string;
@@ -37,8 +25,11 @@ export type Experience = {
   period: string;
   projects: {
     title: string;
+    stat?: { value: string; label: string };
     overview: string;
+    figure?: Figure;
     details: string[];
+    code?: string;
   }[];
 };
 
@@ -51,7 +42,9 @@ export const experiences: Experience[] = [
     projects: [
       {
         title: "AI design automation",
+        stat: { value: `~${headlineStat.value}%`, label: "of daily orders personalized by the pipeline" },
         overview: "Each order starts with an existing design. My pipeline finds the right artwork, applies the customer’s edits and checks the result before upload. If a check is inconclusive, a person reviews the design.",
+        figure: "artwork",
         details: [
           "I tested Qwen-Image-Layered, SAM2, LaMa and diffusion models with LoRA for memory use, latency, layer separation, mask quality and text preservation. The results led me to combine local processing with cloud models.",
           "I combined Gemini and OpenAI image editing with OCR, region detection and mask-based compositing. Code handles typography so the text stays predictable.",
@@ -60,7 +53,9 @@ export const experiences: Experience[] = [
       },
       {
         title: "Enterprise knowledge platform",
-        overview: "Three tenants use the platform in production to search documents, databases and a knowledge graph. I built the retrieval pipeline and cut median search time for repeated questions from 560 ms to 15 ms.",
+        stat: { value: "15 ms", label: "median search time for a repeated question, down from 560 ms" },
+        overview: "Three tenants use the platform in production to search their documents, databases and a knowledge graph. I built the retrieval pipeline behind it.",
+        figure: "ask",
         details: [
           "I built an OCR and retrieval pipeline that keeps table passages tied to their page or sheet. It combines vector search and BM25 and handles Vietnamese queries with or without accents.",
           "I cached query embeddings separately for each tenant to speed up repeat searches. On a test set of 24 Vietnamese questions, hybrid search raised recall@5 from 0.79 to 0.88 and nDCG@10 from 0.68 to 0.73.",
@@ -72,6 +67,7 @@ export const experiences: Experience[] = [
       {
         title: "HiAGI · REST API to MCP server generator",
         overview: "As the main developer on a two-person team, I built a tool that turns a REST API description into a TypeScript MCP server. We demonstrated it with Notion and Reddit, including OAuth and seven Reddit tools.",
+        figure: "diagram",
         details: [
           "Gemini generates an OpenAPI specification from the description. The pipeline validates it with swagger-cli and retries generation up to five times before producing the server.",
           "I designed a manager that runs each server in a Docker container, records it in MongoDB and issues a JWT. A proxy routes clients to the right container over Streamable HTTP.",
@@ -88,24 +84,29 @@ export const experiences: Experience[] = [
     projects: [
       {
         title: "Aircraft digital twin for predictive maintenance",
-        overview: "In a supervised research project in 2026, I trained a model to estimate remaining engine life. On 100 test engines, the mean absolute error was 11.3 cycles.",
+        stat: { value: "28 of 30", label: "simulated flights reached the destination" },
+        overview: "In a supervised research project in 2026, I trained one model to estimate how long an engine will last, and another to fly a route and choose when to land for maintenance.",
+        figure: "flight",
         details: [
           "On 100 test engines from NASA C-MAPSS FD001, my GRU model achieved an RMSE of 15.5 cycles, an MAE of 11.3 cycles and an R² of 0.86.",
-          "I built a simulator with multi-leg routes, six alternate airports, weather and landing checks. With a training budget of three million steps each, PPO reached the destination in 28 of 30 evaluation episodes using a stochastic policy. DQN never completed the route.",
+          "I built a simulator with multi-leg routes, six alternate airports, weather and landing checks. In the final training run, with three million steps each, PPO reached the destination in 28 of 30 evaluation episodes using a stochastic policy, and DQN in none. An earlier DQN run did reach it, so I report only the final comparison.",
           "I provisioned a GCP VM with Terraform, ran four parallel environments and tracked experiments in MLflow with artifacts in Cloud Storage. I built a FastAPI and Next.js dashboard to replay trained policies.",
         ],
+        code: "https://github.com/nttung245/NT549-Project",
       },
       {
         title: "GCP security hardening",
-        overview: "On a team of three, I implemented controls from the CIS GCP Foundation Benchmark v4.0.0 in Terraform and wrote a gcloud script to audit six network and VM controls.",
+        overview: "On a team of three, I put controls from the CIS GCP Foundation Benchmark v4.0.0 into Terraform and scripted an audit of six of them.",
         details: [
+          "The audit script uses gcloud and covers network and VM controls.",
           "I configured least-privilege service accounts, 90-day KMS key rotation, restricted API keys, VPC Flow Logs and remote Terraform state with locking in Cloud Storage.",
         ],
       },
       {
         title: "Multi-agent and LLM systems",
-        overview: "I prototyped research workflows with AutoGen, CrewAI and Flowise and built a LangChain interface that switches between Google Gemini, Groq and the MetaClaw proxy.",
+        overview: "I prototyped research workflows with several agent frameworks and built one interface that switches between model providers.",
         details: [
+          "The workflows use AutoGen, CrewAI and Flowise. The LangChain interface switches between Google Gemini, Groq and the MetaClaw proxy.",
           "I added checks to keep authentication data out of model context and reduce the risk of hallucinations.",
         ],
       },
@@ -156,20 +157,3 @@ export const contact = {
   title: "Let's talk.",
   note: "Get in touch about forward deployed engineering, applied AI or research collaborations.",
 };
-
-// The galaxy's own lines: the opening copy, the Profile chapter.
-export const galaxy = {
-  lede: "Design automation, Vietnamese search and AI agents.",
-  profile:
-    "Forward Deployed Engineer in Ho Chi Minh City. I build AI tools for product design and enterprise search.",
-  skillsNote: "tools — the same ones drifting round the outer orbits.",
-};
-
-export const toolCount = skillGroups.reduce((n, g) => n + g.items.length, 0);
-
-// The three numbers under the name.
-export const heroStats = [
-  { value: String(headlineStat.value), unit: "%", label: "of daily orders automated at Hilab" },
-  { value: String(experiences.length), unit: "", label: "AI teams since 2024" },
-  { value: String(toolCount), unit: "", label: "tools in orbit" },
-];

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { headlineStat, profile } from "../content";
-import { LineField } from "./LineField";
+import { Branch } from "./Branch";
 
 const resume = new URL("../../../my_picture/NguyenThanhTung_resume.pdf", import.meta.url).href;
 const navigation = [
@@ -113,9 +113,12 @@ function Sound() {
   );
 }
 
-export function Cover({ paused, onToggle }: { paused: boolean; onToggle: () => void }) {
+type CoverProps = { paused: boolean; onToggle: () => void; onShake: (x: number, y: number) => void };
+
+export function Cover({ paused, onToggle, onShake }: CoverProps) {
   return (
     <section id="home">
+      <Branch paused={paused} onShake={onShake} />
       <div className="intro">
         <h1>I’m <a href="#profile">{profile.name}</a>, a {profile.role} in Ho Chi Minh City.</h1>
         <p>At <a href="#experience">Hilab Technology</a>, I built an AI pipeline that personalizes artwork for about {headlineStat.value}% of daily orders. I also co-built a search platform where teams ask questions in Vietnamese and trace answers back to company records.</p>
@@ -126,7 +129,6 @@ export function Cover({ paused, onToggle }: { paused: boolean; onToggle: () => v
         </div>
       </div>
       <div className="drawing">
-        <LineField paused={paused} />
         <div className="controls">
           <Sound />
           <button type="button" className="motion" aria-label="Page motion" title={paused ? "Play animation" : "Pause animation"} aria-pressed={!paused} onClick={onToggle}>
