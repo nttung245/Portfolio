@@ -1,39 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Arrow, Cover, Navigation } from "./components/Cover";
 import {
-  certifications, composeLinks, contact, education, experiences, objective,
-  profile, skillGroups,
+  certifications, composeLinks, contact, education, objective, profile,
+  skillGroups,
 } from "./content";
+import { FallingLeaves, type Shake } from "./components/FallingLeaves";
 import { MarginLines } from "./components/MarginLines";
-
-function Work() {
-  return (
-    <section className="spread" id="experience">
-      <h2>Work</h2>
-      <div>
-        {experiences.map((job) => (
-          <article className="job" key={job.id} id={job.id}>
-            <div className="line">
-              <h3>{job.company}</h3>
-              <span className="period">{job.period}</span>
-            </div>
-            <p className="job-role">{job.role}</p>
-            {job.projects.map((project) => (
-              <section className="project" key={project.title}>
-                <h4>{project.title}</h4>
-                <p>{project.overview}</p>
-                <details>
-                  <summary>Technical details<span className="sr-only"> for {project.title}</span></summary>
-                  <ul>{project.details.map((text) => <li key={text}>{text}</li>)}</ul>
-                </details>
-              </section>
-            ))}
-          </article>
-        ))}
-      </div>
-    </section>
-  );
-}
+import { Work } from "./components/Work";
 
 function About() {
   return (
@@ -86,6 +59,8 @@ function Contact() {
 
 export default function App() {
   const [paused, setPaused] = useState(false);
+  const [shake, setShake] = useState<Shake>();
+  const onShake = useCallback((x: number, y: number) => setShake({ x, y }), []);
 
   useEffect(() => {
     // Resolve deep links after the section anchors have mounted.
@@ -96,12 +71,13 @@ export default function App() {
   return (
     <div className={paused ? "paused" : undefined}>
       <div className="guides" aria-hidden="true"><i /><i /><i /><i /><i /></div>
+      <FallingLeaves paused={paused} shake={shake} />
       <Navigation />
       <main>
-        <Cover paused={paused} onToggle={() => setPaused(value => !value)} />
+        <Cover paused={paused} onToggle={() => setPaused(value => !value)} onShake={onShake} />
         <div className="sections">
           <MarginLines />
-          <Work />
+          <Work paused={paused} />
           <About />
           <Contact />
         </div>

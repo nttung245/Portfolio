@@ -1,73 +1,79 @@
-# A Star System
+# The Maple Portfolio
 
-Tung Nguyen's portfolio as a star system around a black hole, laid out like the openrouter.ai homepage and shot like Interstellar: seven Planets on tilted orbits, the skills drifting around them, and a camera that flies down to whichever Planet the visitor picks (ADR 0008).
+Tung Nguyen's portfolio as one scrolling page on off-white paper: a Cover with a maple Branch in autumn colours, and leaves that fall now and then, then the work, the person and how to get in touch (ADR 0009).
 
 ## Language
 
-**Galaxy**:
-The whole view: the black hole and its Disk at the centre, the Orbits, the Planets and the skill Sprays.
-_Avoid_: universe, scene, background
+### The page
 
-**Black hole**:
-The centre of the Galaxy, ray-traced so light bends round it. It is also the only sun: every Planet is lit from it.
-_Avoid_: logo, Gargantua
+**Cover**:
+The first screen: who Tung is, in a headline and two paragraphs, beside the Branch.
+_Avoid_: hero, home page, Orbit view
 
-**Disk**:
-The accretion disk around the Black hole: hot white at the inner edge and rust at the outer, flowing faster near the middle.
-_Avoid_: ring, halo
+**Section**:
+One of the three parts below the Cover: Work, About and Contact. Their addresses keep older names, so Work is `#experience` and About is `#profile`.
+_Avoid_: Chapter, Poster, Experience (for Work), Profile (for About)
 
-**Chapter**:
-One part of the portfolio, holding one Topic and numbered in Roman numerals (I to VII). It reads on the left of the shot once its Planet is reached.
-_Avoid_: section, page, Poster
+**Job**:
+One role at one company or research group, with its period and its Projects.
+_Avoid_: experience, position
 
-**Topic**:
-The resume-style name of a Chapter: Profile, Objective, Experience, Playground, Skills, Education, Contact. It is the only name a Chapter or Planet ever shows, and its id is the address (`#experience`).
-_Avoid_: section name, title
+**Project**:
+One piece of work within a Job: a short overview, sometimes a Stat and a Figure, and its Technical details folded away until the visitor opens them.
+_Avoid_: case study, card
 
-**Planet**:
-A Chapter's world on its Orbit, each with its own surface: a dusty blue home world for Profile, an amber giant, a water world, a rust world, an ice world, a violet giant, and a desert world for Contact.
-_Avoid_: node, sphere, card
+**Stat**:
+The one large number that opens a Project, with a few words saying what it measures.
+_Avoid_: metric, KPI, headline
 
-**Orbit**:
-A Planet's tilted ellipse around the Black hole. Its radius, in Schwarzschild radii, sets the clock rate the HUD shows on landing.
-_Avoid_: ring, track
+**Figure**:
+The picture in a Project that shows the work instead of describing it. Most Figures can be tried out. A Figure that imitates private work uses made-up data and says so.
+_Avoid_: demo, screenshot, widget
 
-**Spray**:
-A skill drawn as in OpenRouter: a small dark disc with its monogram and a burst of dots, drifting on the outer Orbits.
-_Avoid_: node, star, bubble
+**Rail**:
+The fixed navigation at the left of the page, holding the Mark, the links and the résumé. On a phone it becomes a bar along the top with a menu.
+_Avoid_: header, sidebar, Chapter bar
 
-**Orbit view**:
-The default view: the Galaxy from afar, with the name and three numbers on the left, labels beside the Planets and the Chapter bar at the bottom.
-_Avoid_: home, overview, Switcher
+**Mark**:
+The maple leaf that stands for the site, in the Rail and in the browser tab.
+_Avoid_: logo, icon
 
-**Landing**:
-The camera's flight from wherever it is to just above a Planet's surface, with the Black hole rising over the horizon. Letterbox bars close during it, and the Title card plays near its end.
-_Avoid_: zoom, transition, open
+### The drawing
 
-**Title card**:
-The Chapter's number and Topic, set large in the lower third as the Landing ends, as a film names a place.
-_Avoid_: heading, banner
+**Branch**:
+The twig that reaches into the Cover from the right, with four large maple leaves in red, gold and green. It sways, and leans with the pointer.
+_Avoid_: tree, illustration, hero image
 
-**Letterbox**:
-The black bars that close to 2.39:1 while the camera travels and stay, a little wider open, while a Chapter reads. They carry the HUD.
-_Avoid_: bars, frame
+**Shake**:
+What happens when the visitor presses a leaf on the Branch: it swings, and three Falling leaves come loose.
+_Avoid_: click effect, Ripple
 
-**HUD**:
-The mono read-outs: mission time, the observer's distance and clock rate in the Orbit view, and a Chapter's Orbit and time dilation in the Letterbox.
-_Avoid_: status bar, debug
+**Falling leaves**:
+The occasional small leaf that comes loose and falls behind the whole page, at a random place and moment. There are at most three at once, unless the visitor Shakes the Branch.
+_Avoid_: particles, confetti
 
-**Intro**:
-The homepage opens close to the Disk. “Begin the mission” pulls back to Orbit view. The stellar-collapse Intro can also be played at `/?intro`.
-_Avoid_: splash, loader
+**Margin lines**:
+The bundle of thin strands that winds down beside the Sections and draws itself as the visitor scrolls.
+_Avoid_: timeline, Guides
+
+**Guides**:
+The faint vertical rules behind the whole page that show its columns. They never move.
+_Avoid_: grid, Margin lines
+
+**Paused**:
+The state in which the visitor has stopped all motion with the button on the Cover. It leaves the sound alone, and is separate from the device's reduced-motion setting, which the page also obeys.
+_Avoid_: reduced motion, muted
+
+### Colour
+
+**Paper**:
+The off-white page colour. There is no dark version.
+_Avoid_: background, light theme
 
 **Ink**:
-The text colour: warm white.
+The text colour: near-black.
 _Avoid_: foreground
 
 **Accent**:
-The single highlight colour: amber, the colour of the Disk.
+The highlight colour, taken from a maple leaf in autumn: coral red for small text, and a brighter orange for marks and chart lines.
 _Avoid_: brand colour, primary
-
-**Governor**:
-The part of the engine that holds the frame time by changing the render resolution as the GPU load changes.
-_Avoid_: auto-quality, throttle
